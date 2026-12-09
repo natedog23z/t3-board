@@ -359,5 +359,17 @@ describe("helpers", () => {
     expect(rehomedDetail!.steps![1]).toMatchObject({ name: "build", model: "claude-opus-5-5", where: "boat.dev", whereKind: "cloud", sandboxId: "bx_up9ak636" });
     const rehomedRoot = await rootOf("wf-run_rehome");
     expect(Object.keys(rehomedRoot.message.labels).length).toBeLessThanOrEqual(15);
+
+    // Routine save-queue runs are ignored as noise, while failed/paused save-queue still alerts
+    const [sqRunning] = await ingestEvent(
+      team,
+      ev("workflow.state_synced", { workflowRunId: "sq_1", workflow: "save-queue", workflowStatus: "running", title: "Save queue.json" }),
+    );
+    expect(sqRunning!.status).toBe("ignored");
+    const [sqFailed] = await ingestEvent(
+      team,
+      ev("workflow.run_ended", { workflowRunId: "sq_2", workflow: "save-queue", outcome: "stopped", reason: "git push failed" }),
+    );
+    expect(sqFailed!.status).toBe("appended");
   });
 });

@@ -107,8 +107,14 @@ function stripFences(text: string): string {
     .trim();
 }
 
+const QUIET_UI_WORKFLOWS = new Set(["save-queue"]);
+
 function isEpicRoot(message: MessageView): boolean {
-  return !message.re && (message.labels.kind === "epic" || message.labels.kind === "thread");
+  if (message.re || (message.labels.kind !== "epic" && message.labels.kind !== "thread")) return false;
+  if (message.labels.workflow && QUIET_UI_WORKFLOWS.has(message.labels.workflow)) {
+    return message.labels.status === "paused" || message.labels.status === "stopped";
+  }
+  return true;
 }
 
 export function summarize(message: MessageView, replies: number): EpicSummary {

@@ -427,16 +427,23 @@ function rootText(event: RelayEvent, group: Grouping, embedEvent: boolean): stri
 }
 
 const QUIET_WORKFLOWS = new Set(["save-queue"]);
+const ALERT_STATUSES = new Set(["paused", "stopped", "failed", "error"]);
 
 async function ingestOne(team: Board, event: RelayEvent, options: IngestOptions): Promise<IngestResult> {
   const base = { eventId: event.eventId, type: event.type };
   if (event.type === "relay.tick") return { ...base, status: "ignored", reason: "heartbeat" };
 
   const wfName = dataString(event.data, "workflow");
-  const outcome = dataString(event.data, "outcome");
-  const wfStatus = dataString(event.data, "workflowStatus");
-  if (wfName && QUIET_WORKFLOWS.has(wfName) && (outcome === "completed" || wfStatus === "completed" || event.type === "workflow.run_started")) {
-    return { ...base, status: "ignored", reason: `quiet workflow ${wfName}` };
+  const outcome = dataString(event.data, "outcome")?.toLowerCase();
+  const wfStatus = dataString(event.data, "workflowStatus")?.toLowerCase();
+  if (wfName && QUIET_WORKFLOWS.has(wfName)) {
+    const isAlert =
+      PAUSE_TYPES.has(event.type) ||
+      (outcome !== undefined && ALERT_STATUSES.has(outcome)) ||
+      (wfStatus !== undefined && ALERT_STATUSES.has(wfStatus));
+    if (!isAlert) {
+      return { ...base, status: "ignored", reason: `quiet workflow ${wfName}` };
+    }
   }
 
   const group = groupingFor(event, options);
