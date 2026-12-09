@@ -1,4 +1,5 @@
 import { shortSha } from "@/lib/format";
+import type { RuntimeKind } from "@/lib/steps";
 
 const base =
   "relative z-10 inline-flex min-h-11 items-center gap-1.5 rounded-lg px-2.5 text-[12px] font-medium ring-1 ring-inset transition-colors active:scale-[0.98]";
@@ -30,6 +31,34 @@ export function ShaChip({ sha, merged }: { sha: string; merged?: boolean }) {
     <span className={`${base} pointer-events-none bg-ink-900 font-mono text-[11.5px] ring-ink-700 ${merged ? "text-ship" : "text-ink-300"}`} title={sha}>
       {merged ? "⎇ " : "#"}
       {shortSha(sha)}
+    </span>
+  );
+}
+
+/** Compact inline badge showing where a step runs: local (Mac mini), cloud VM (boat.dev), or remote. */
+export function WhereBadge({ where, kind, sandboxId }: { where: string; kind?: RuntimeKind; sandboxId?: string }) {
+  const isCloud = kind === "cloud" || where.toLowerCase().includes("boat");
+  const isRemote = kind === "remote";
+  const tone = isCloud
+    ? "bg-run/10 text-run ring-run/25"
+    : isRemote
+      ? "bg-ink-800 text-ink-200 ring-ink-600"
+      : "bg-ink-800/80 text-ink-300 ring-ink-700/80";
+  const title = sandboxId ? `${where} (${sandboxId})` : isCloud ? `Cloud VM · ${where}` : isRemote ? `Remote · ${where}` : `Local · ${where}`;
+
+  return (
+    <span className={`inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-[10.5px] font-medium ring-1 ring-inset ${tone}`} title={title}>
+      {isCloud ? (
+        <svg viewBox="0 0 24 24" className="h-3 w-3 shrink-0" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+          <path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z" />
+        </svg>
+      ) : (
+        <svg viewBox="0 0 24 24" className="h-3 w-3 shrink-0" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+          <rect x="3" y="4" width="18" height="12" rx="2" />
+          <path d="M8 20h8M12 16v4" />
+        </svg>
+      )}
+      <span className="max-w-[110px] truncate">{where}</span>
     </span>
   );
 }

@@ -3,13 +3,16 @@ import { EVENT_FENCE, ROOT_FENCE, eventTitle } from "./ingest";
 import {
   ACTIVE_STATUSES,
   SHIPPED_STATUSES,
+  decodeExec,
   deriveProgress,
   extractLinks,
   normalizeStatus,
   observationForEvent,
   observationsFromLabels,
   outcomeOk,
+  stageForStep,
   type EpicStatus,
+  type RuntimeKind,
   type StageProgress,
 } from "./steps";
 
@@ -31,10 +34,26 @@ export interface EpicSummary {
   preview?: string;
   sha?: string;
   machine?: string;
+  model?: string;
+  where?: string;
+  whereKind?: RuntimeKind;
   startedAt: string;
   updatedAt: string;
   events: number;
   progress: StageProgress[];
+}
+
+export interface StepRecord {
+  name: string;
+  status: string;
+  kind?: string;
+  model?: string;
+  provider?: string;
+  where?: string;
+  whereKind?: RuntimeKind;
+  sandboxId?: string;
+  startedAt?: string;
+  endedAt?: string;
 }
 
 export interface TimelineEntry {
@@ -54,12 +73,18 @@ export interface TimelineEntry {
   sha?: string;
   mergeSha?: string;
   machine?: string;
+  model?: string;
+  where?: string;
+  whereKind?: RuntimeKind;
+  sandboxId?: string;
   /** Markdown as posted, without the structured block (for events the parser doesn't know). */
   text: string;
 }
 
 export interface EpicDetail extends EpicSummary {
   timeline: TimelineEntry[];
+  steps?: StepRecord[];
+  sandboxId?: string;
 }
 
 const FENCE_RE = (fence: string) => new RegExp("```" + fence + "\\n([\\s\\S]*?)\\n```");
@@ -93,6 +118,7 @@ export function summarize(message: MessageView, replies: number): EpicSummary {
   const firstLine = /^###\s+(.+)$/m.exec(message.text)?.[1]?.trim();
   const prNumber = l.prnum ?? (l.pr ? /\/pull\/(\d+)/.exec(l.pr)?.[1] : undefined);
   const machine = l.machine ?? /via `([^`]+)`/.exec(message.text)?.[1];
+  const exec = decodeExec(l.exec);
   return {
     id: message.id,
     channel: l.chan || message.channel,
@@ -109,6 +135,9 @@ export function summarize(message: MessageView, replies: number): EpicSummary {
     preview: l.preview,
     sha: l.sha,
     machine,
+    model: exec.model,
+    where: exec.where,
+    whereKind: exec.whereKind,
     startedAt: l.started || message.createdAt,
     updatedAt: l.updated || message.editedAt || message.createdAt,
     // The root counts as one event when it embedded the run_started.
@@ -197,6 +226,9 @@ export function timelineEntry(message: MessageView): TimelineEntry | null {
   const links = extractLinks(data);
   const outcome = str(data.outcome);
   const obs = observationForEvent({ type, data });
+  const rawKind = str(data.whereKind);
+  const whereKind: RuntimeKind | undefined =
+    rawKind === "cloud" || rawKind === "remote" || rawKind === "local" ? rawKind : undefined;
   return {
     id: message.id,
     at: str(block.timestamp) ?? message.createdAt,
@@ -214,8 +246,42 @@ export function timelineEntry(message: MessageView): TimelineEntry | null {
     sha: links.headSha ?? links.sha,
     mergeSha: links.mergeSha,
     machine: str(block.machine),
+    model: str(data.model),
+    where: str(data.where),
+    whereKind,
+    sandboxId: str(data.sandboxId),
     text: stripFences(message.text),
   };
+}
+
+function parseStepRecords(data: Record<string, unknown>): StepRecord[] | undefined {
+  if (!Array.isArray(data.steps)) return undefined;
+  const out: StepRecord[] = [];
+  for (const item of data.steps) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const rec = item as Record<string, unknown>;
+    const name = str(rec.name);
+    const status = str(rec.status);
+    if (!name || !status) continue;
+    const kind = str(rec.kind);
+    // Keep meaningful workflow steps (agent steps or steps matching our 6 stages).
+    if (kind !== "agent" && !stageForStep(name)) continue;
+    const rk = str(rec.whereKind);
+    const whereKind: RuntimeKind | undefined = rk === "cloud" || rk === "remote" || rk === "local" ? rk : undefined;
+    out.push({
+      name,
+      status,
+      ...(kind ? { kind } : {}),
+      ...(str(rec.model) ? { model: str(rec.model) } : {}),
+      ...(str(rec.provider) ? { provider: str(rec.provider) } : {}),
+      ...(str(rec.where) ? { where: str(rec.where) } : {}),
+      ...(whereKind ? { whereKind } : {}),
+      ...(str(rec.sandboxId) ? { sandboxId: str(rec.sandboxId) } : {}),
+      ...(str(rec.startedAt) ? { startedAt: str(rec.startedAt) } : {}),
+      ...(str(rec.endedAt) ? { endedAt: str(rec.endedAt) } : {}),
+    });
+  }
+  return out.length > 0 ? out : undefined;
 }
 
 /** One epic with its whole timeline, oldest first (by event timestamp, so late deliveries sort in). */
@@ -223,10 +289,31 @@ export async function getEpicDetail(team: Board, id: string): Promise<EpicDetail
   const view = await team.thread(id, { limit: 500 });
   if (!isEpicRoot(view.message)) return null;
   const liveReplies = view.replies.filter((m) => !m.deleted);
-  const entries = [view.message, ...liveReplies]
-    .filter((m) => !m.deleted)
+  const allMessages = [view.message, ...liveReplies].filter((m) => !m.deleted);
+  const entries = allMessages
     .map(timelineEntry)
     .filter((e): e is TimelineEntry => e !== null)
     .sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
-  return { ...summarize(view.message, liveReplies.length), timeline: entries };
+
+  // Extract latest authoritative steps[] snapshot & startedAt/sandboxId from newest event carrying them.
+  let steps: StepRecord[] | undefined;
+  let startedAt: string | undefined;
+  let sandboxId: string | undefined;
+  for (let i = allMessages.length - 1; i >= 0; i--) {
+    const block = parseFence(allMessages[i]!.text, EVENT_FENCE);
+    const data = block && block.data && typeof block.data === "object" ? (block.data as Record<string, unknown>) : null;
+    if (!data) continue;
+    if (!steps) steps = parseStepRecords(data);
+    if (!startedAt) startedAt = str(data.startedAt);
+    if (!sandboxId) sandboxId = str(data.sandboxId);
+  }
+
+  const summary = summarize(view.message, liveReplies.length);
+  return {
+    ...summary,
+    ...(startedAt ? { startedAt } : {}),
+    ...(steps ? { steps } : {}),
+    ...(sandboxId ? { sandboxId } : {}),
+    timeline: entries,
+  };
 }

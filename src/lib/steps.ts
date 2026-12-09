@@ -89,10 +89,17 @@ export function endedStatus(data: { outcome?: unknown; merged?: unknown; mergeSh
   return "completed";
 }
 
+export type RuntimeKind = "local" | "cloud" | "remote";
+
 export interface WorkflowStepSnapshot {
   name: string;
   status: string;
   kind?: string;
+  model?: string;
+  provider?: string;
+  where?: string;
+  whereKind?: RuntimeKind;
+  sandboxId?: string;
   startedAt?: string | null;
   endedAt?: string | null;
 }
@@ -252,9 +259,13 @@ export function decodeStages(value: string | undefined): Partial<Record<Stage, n
  */
 export function observationsFromLabels(labels: Record<string, string | undefined>): StepObservation[] {
   const rounds = decodeStages(labels.stages);
-  const current = (labels.stage as Stage | undefined) && (STAGES as readonly string[]).includes(labels.stage ?? "")
-    ? (labels.stage as Stage)
-    : stageForStep(labels.step);
+  // Supports both packed `stage` ("qa:1", "qa:0", "qa") and legacy separate `stage` + `stepok`.
+  const rawStage = labels.stage ?? "";
+  const [stageName, packedOk] = rawStage.includes(":") ? rawStage.split(":", 2) : [rawStage, undefined];
+  const current =
+    stageName && (STAGES as readonly string[]).includes(stageName)
+      ? (stageName as Stage)
+      : stageForStep(labels.step);
   const out: StepObservation[] = [];
   for (const stage of STAGES) {
     if (stage === current) continue;
@@ -263,10 +274,33 @@ export function observationsFromLabels(labels: Record<string, string | undefined
   if (current) {
     const n = Math.max(1, rounds[current] ?? 1);
     for (let i = 0; i < n - 1; i++) out.push({ stage: current, ok: true });
-    const ok = labels.stepok === "1" ? true : labels.stepok === "0" ? false : undefined;
+    const okFlag = packedOk !== undefined ? packedOk : labels.stepok;
+    const ok = okFlag === "1" ? true : okFlag === "0" ? false : undefined;
     out.push({ stage: current, ok });
   }
   return out;
+}
+
+/** Encodes model + where + whereKind into one compact root label to stay under the 16-label cap. */
+export function encodeExec(meta: { model?: string; where?: string; whereKind?: RuntimeKind }): string | undefined {
+  const clean = (v?: string) => (v ? v.replace(/\|/g, " ").trim() : "");
+  const model = clean(meta.model);
+  const where = clean(meta.where);
+  const kind = meta.whereKind === "cloud" || meta.whereKind === "remote" || meta.whereKind === "local" ? meta.whereKind : "";
+  if (!model && !where) return undefined;
+  return `${model}|${where}|${kind}`.slice(0, 250);
+}
+
+export function decodeExec(value: string | undefined): { model?: string; where?: string; whereKind?: RuntimeKind } {
+  if (!value) return {};
+  const [model, where, kind] = value.split("|");
+  const whereKind: RuntimeKind | undefined =
+    kind === "cloud" || kind === "remote" || kind === "local" ? kind : undefined;
+  return {
+    ...(model ? { model } : {}),
+    ...(where ? { where } : {}),
+    ...(whereKind ? { whereKind } : {}),
+  };
 }
 
 /* ------------------------------------------------------------------------------------------ */

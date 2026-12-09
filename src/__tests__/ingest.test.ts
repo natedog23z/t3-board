@@ -82,7 +82,7 @@ describe("ingest: workflow epics", () => {
 
     await ingestEvent(team, ev("workflow.run_ended", { ...wf, outcome: "merged", mergeSha: "1234567890" }));
     view = await rootOf("wf-run1");
-    expect(view.message.labels).toMatchObject({ status: "merged", sha: "1234567890", stage: "ship" });
+    expect(view.message.labels).toMatchObject({ status: "merged", sha: "1234567890", stage: "ship:1" });
 
     // A late event never reverts a terminal status.
     await ingestEvent(team, ev("workflow.run_paused", { ...wf, reason: "late" }));
@@ -122,7 +122,7 @@ describe("ingest: workflow epics", () => {
 
     const view = await rootOf("wf-ooo");
     expect(view.replies).toHaveLength(2);
-    expect(view.message.labels).toMatchObject({ title: "Late title", workflow: "ship", stage: "plan", stages: "plan:1" });
+    expect(view.message.labels).toMatchObject({ title: "Late title", workflow: "ship", stage: "plan:1", stages: "plan:1" });
     // The older run_started doesn't move `updated` backwards.
     expect(view.message.labels.updated).toBe(new Date(t0 + 5 * 60_000).toISOString());
 
@@ -339,10 +339,25 @@ describe("helpers", () => {
         title: "Rehomed Epic",
         workflowStatus: "waiting",
         repo: "natedog23z/crab-dodger",
-        steps: [{ name: "build", status: "running" }],
+        model: "claude-opus-5-5",
+        where: "boat.dev",
+        whereKind: "cloud",
+        sandboxId: "bx_up9ak636",
+        steps: [
+          { name: "plan-v1", status: "completed", kind: "agent", model: "gemini-4-neon", where: "Mac mini", whereKind: "local" },
+          { name: "build", status: "running", kind: "agent", model: "claude-opus-5-5", where: "boat.dev", whereKind: "cloud", sandboxId: "bx_up9ak636" },
+        ],
       }),
     );
-    expect((await listEpics(team, { status: "active", channel: "crab-dodger" })).epics.some((e) => e.runId === "run_rehome")).toBe(true);
+    const rehomedList = await listEpics(team, { status: "active", channel: "crab-dodger" });
+    const rehomed = rehomedList.epics.find((e) => e.runId === "run_rehome")!;
+    expect(rehomed).toMatchObject({ model: "claude-opus-5-5", where: "boat.dev", whereKind: "cloud" });
     expect((await listEpics(team, { status: "active", channel: "general" })).epics.some((e) => e.runId === "run_rehome")).toBe(false);
+    const rehomedDetail = await getEpicDetail(team, rehomed.id);
+    expect(rehomedDetail!.steps).toHaveLength(2);
+    expect(rehomedDetail!.steps![0]).toMatchObject({ name: "plan-v1", model: "gemini-4-neon", where: "Mac mini", whereKind: "local" });
+    expect(rehomedDetail!.steps![1]).toMatchObject({ name: "build", model: "claude-opus-5-5", where: "boat.dev", whereKind: "cloud", sandboxId: "bx_up9ak636" });
+    const rehomedRoot = await rootOf("wf-run_rehome");
+    expect(Object.keys(rehomedRoot.message.labels).length).toBeLessThanOrEqual(15);
   });
 });

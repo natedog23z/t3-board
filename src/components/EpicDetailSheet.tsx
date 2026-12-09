@@ -1,9 +1,9 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { clockTime, relativeTime, shortSha } from "@/lib/format";
-import type { EpicDetail, EpicSummary, TimelineEntry } from "@/lib/queries";
-import { PrChip, PreviewChip, ShaChip } from "./Chips";
+import { clockTime, formatDuration, formatModel, relativeTime, shortSha } from "@/lib/format";
+import type { EpicDetail, EpicSummary, StepRecord, TimelineEntry } from "@/lib/queries";
+import { PrChip, PreviewChip, ShaChip, WhereBadge } from "./Chips";
 import { StatusBadge } from "./StatusBadge";
 import { StepProgressBar } from "./StepProgressBar";
 
@@ -24,38 +24,79 @@ function Meta({ label, children }: { label: string; children: React.ReactNode })
   );
 }
 
+function stepDot(status: string): string {
+  const s = status.toLowerCase();
+  if (s === "running" || s === "waiting" || s === "working" || s === "starting") return "bg-run animate-pulse-soft";
+  if (s === "completed" || s === "complete" || s === "passed" || s === "succeeded") return "bg-ship";
+  if (s === "paused") return "bg-pause";
+  if (s === "failed" || s === "error" || s === "stopped" || s === "cancelled" || s === "canceled") return "bg-stop";
+  return "bg-ink-500";
+}
+
+function StepsList({ steps, now }: { steps: StepRecord[]; now: number }) {
+  return (
+    <ol className="divide-y divide-ink-800/80 rounded-xl border border-ink-800 bg-ink-950/40">
+      {steps.map((s, idx) => {
+        const isActive = ["running", "waiting", "working", "starting"].includes(s.status.toLowerCase());
+        const modelLabel = formatModel(s.model);
+        const dur = formatDuration(s.startedAt, s.endedAt, now);
+        return (
+          <li key={`${s.name}-${idx}`} className="flex items-center gap-2.5 px-3 py-2.5">
+            <span className={`h-2 w-2 shrink-0 rounded-full ${stepDot(s.status)}`} aria-hidden />
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                <span className={`font-mono text-[12px] font-medium ${isActive ? "text-run" : "text-ink-100"}`}>{s.name}</span>
+                {modelLabel && <span className="truncate text-[12px] text-ink-300">{modelLabel}</span>}
+                {s.where && <WhereBadge where={s.where} kind={s.whereKind} sandboxId={s.sandboxId} />}
+              </div>
+            </div>
+            <span className="shrink-0 font-mono text-[11px] tabular-nums text-ink-400">
+              {dur || (isActive ? "running" : s.status)}
+            </span>
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
+
 function Timeline({ entries, now }: { entries: TimelineEntry[]; now: number }) {
   return (
     <ol className="relative mt-1 space-y-0">
-      {entries.map((entry, i) => (
-        <li key={entry.id} className="relative flex gap-3 pb-5">
-          {i < entries.length - 1 && <span className="absolute left-[5px] top-4 bottom-0 w-px bg-ink-700" aria-hidden />}
-          <span className={`relative mt-1.5 h-[11px] w-[11px] shrink-0 rounded-full ring-4 ring-ink-900 ${entryTone(entry)}`} aria-hidden />
-          <div className="min-w-0 flex-1">
-            <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-              <span className="text-[13.5px] font-semibold text-ink-100">{entry.title}</span>
-              {entry.step && <span className="rounded bg-ink-800 px-1.5 py-px font-mono text-[11px] text-ink-200 ring-1 ring-inset ring-ink-700">{entry.step}</span>}
-              {entry.outcome && (
-                <span className={`text-[11.5px] font-medium ${entry.ok === false ? "text-stop" : entry.ok === true ? "text-ship" : "text-ink-300"}`}>{entry.outcome}</span>
-              )}
-              <time className="ml-auto text-[11px] tabular-nums text-ink-500" dateTime={entry.at} title={clockTime(entry.at)}>
-                {relativeTime(entry.at, now)}
-              </time>
-            </div>
-            {entry.summary && <p className="mt-1 whitespace-pre-wrap break-words text-[13px] leading-relaxed text-ink-300">{entry.summary}</p>}
-            {entry.reason && (
-              <p className="mt-1.5 whitespace-pre-wrap break-words border-l-2 border-pause/60 pl-2.5 text-[12.5px] leading-relaxed text-pause/90">{entry.reason}</p>
-            )}
-            {(entry.pr || entry.preview || entry.mergeSha || entry.sha) && (
-              <div className="mt-2 flex flex-wrap gap-1.5">
-                {entry.pr && <PrChip href={entry.pr} number={entry.prNumber} />}
-                {entry.preview && <PreviewChip href={entry.preview} />}
-                {entry.mergeSha ? <ShaChip sha={entry.mergeSha} merged /> : entry.sha ? <ShaChip sha={entry.sha} /> : null}
+      {entries.map((entry, i) => {
+        const modelLabel = formatModel(entry.model);
+        return (
+          <li key={entry.id} className="relative flex gap-3 pb-5">
+            {i < entries.length - 1 && <span className="absolute left-[5px] top-4 bottom-0 w-px bg-ink-700" aria-hidden />}
+            <span className={`relative mt-1.5 h-[11px] w-[11px] shrink-0 rounded-full ring-4 ring-ink-900 ${entryTone(entry)}`} aria-hidden />
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                <span className="text-[13.5px] font-semibold text-ink-100">{entry.title}</span>
+                {entry.step && <span className="rounded bg-ink-800 px-1.5 py-px font-mono text-[11px] text-ink-200 ring-1 ring-inset ring-ink-700">{entry.step}</span>}
+                {modelLabel && <span className="text-[11.5px] text-ink-300">{modelLabel}</span>}
+                {entry.where && <WhereBadge where={entry.where} kind={entry.whereKind} sandboxId={entry.sandboxId} />}
+                {entry.outcome && (
+                  <span className={`text-[11.5px] font-medium ${entry.ok === false ? "text-stop" : entry.ok === true ? "text-ship" : "text-ink-300"}`}>{entry.outcome}</span>
+                )}
+                <time className="ml-auto text-[11px] tabular-nums text-ink-500" dateTime={entry.at} title={clockTime(entry.at)}>
+                  {relativeTime(entry.at, now)}
+                </time>
               </div>
-            )}
-          </div>
-        </li>
-      ))}
+              {entry.summary && <p className="mt-1 whitespace-pre-wrap break-words text-[13px] leading-relaxed text-ink-300">{entry.summary}</p>}
+              {entry.reason && (
+                <p className="mt-1.5 whitespace-pre-wrap break-words border-l-2 border-pause/60 pl-2.5 text-[12.5px] leading-relaxed text-pause/90">{entry.reason}</p>
+              )}
+              {(entry.pr || entry.preview || entry.mergeSha || entry.sha) && (
+                <div className="mt-2 flex flex-wrap gap-1.5">
+                  {entry.pr && <PrChip href={entry.pr} number={entry.prNumber} />}
+                  {entry.preview && <PreviewChip href={entry.preview} />}
+                  {entry.mergeSha ? <ShaChip sha={entry.mergeSha} merged /> : entry.sha ? <ShaChip sha={entry.sha} /> : null}
+                </div>
+              )}
+            </div>
+          </li>
+        );
+      })}
     </ol>
   );
 }
@@ -174,13 +215,32 @@ export function EpicDetailSheet({
             <dl className="mt-4 grid grid-cols-2 gap-x-4 gap-y-3 rounded-xl border border-ink-800 p-3.5">
               {epic.kind === "epic" ? <Meta label="Workflow">{epic.workflow ?? "—"}</Meta> : <Meta label="Kind">thread</Meta>}
               <Meta label="Current step">{epic.step ?? "—"}</Meta>
-              <Meta label={epic.kind === "epic" ? "Run" : "Thread"}>{epic.runId ?? epic.threadId ?? "—"}</Meta>
-              <Meta label="Machine">{epic.machine ?? "—"}</Meta>
+              <Meta label="Model">{formatModel(epic.model) || "—"}</Meta>
+              <Meta label="Where">
+                {epic.where ? (
+                  <span className="inline-flex items-center gap-1.5">
+                    <WhereBadge where={epic.where} kind={epic.whereKind} sandboxId={detail?.sandboxId} />
+                  </span>
+                ) : (
+                  epic.machine ?? "—"
+                )}
+              </Meta>
               <Meta label="Started">{clockTime(epic.startedAt)}</Meta>
               <Meta label="Updated">{relativeTime(epic.updatedAt, now)}</Meta>
-              {epic.sha && <Meta label={epic.status === "merged" ? "Merge SHA" : "Head SHA"}>{shortSha(epic.sha, 12)}</Meta>}
-              <Meta label="Events">{epic.events}</Meta>
+              <Meta label={epic.kind === "epic" ? "Run" : "Thread"}>{epic.runId ?? epic.threadId ?? "—"}</Meta>
+              {epic.sha ? (
+                <Meta label={epic.status === "merged" ? "Merge SHA" : "Head SHA"}>{shortSha(epic.sha, 12)}</Meta>
+              ) : (
+                <Meta label="Events">{epic.events}</Meta>
+              )}
             </dl>
+          )}
+
+          {detail?.steps && detail.steps.length > 0 && (
+            <>
+              <h3 className="mb-2.5 mt-5 text-[11px] font-semibold uppercase tracking-[0.12em] text-ink-400">Steps</h3>
+              <StepsList steps={detail.steps} now={now} />
+            </>
           )}
 
           <h3 className="mb-3 mt-6 text-[11px] font-semibold uppercase tracking-[0.12em] text-ink-400">Timeline</h3>

@@ -1,13 +1,15 @@
 "use client";
 
-import { relativeTime } from "@/lib/format";
+import { formatModel, relativeTime } from "@/lib/format";
 import type { EpicSummary } from "@/lib/queries";
-import { PrChip, PreviewChip, ShaChip } from "./Chips";
+import { PrChip, PreviewChip, ShaChip, WhereBadge } from "./Chips";
 import { StatusBadge } from "./StatusBadge";
 import { StepProgressBar } from "./StepProgressBar";
 
 export function EpicCard({ epic, now, onOpen, selected }: { epic: EpicSummary; now: number; onOpen: (id: string) => void; selected?: boolean }) {
   const merged = epic.status === "merged";
+  const modelLabel = formatModel(epic.model);
+  const whereLabel = epic.where ?? (epic.machine ? (epic.machine === "mac-mini" ? "Mac mini" : epic.machine) : undefined);
   return (
     <article
       className={`group relative min-w-0 rounded-2xl border bg-ink-900/80 p-4 transition-colors ${
@@ -33,17 +35,31 @@ export function EpicCard({ epic, now, onOpen, selected }: { epic: EpicSummary; n
 
       <h3 className="pointer-events-none relative mt-2.5 line-clamp-2 text-[15.5px] font-semibold leading-snug text-ink-100">{epic.title}</h3>
 
-      <p className="pointer-events-none relative mt-1 flex min-w-0 items-center gap-1.5 truncate text-[12px] text-ink-400">
-        {epic.kind === "thread" ? <span>Thread</span> : <span className="truncate">{epic.workflow ?? "workflow"}</span>}
-        {epic.step && (
+      <div className="pointer-events-none relative mt-1.5 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-[12px] text-ink-400">
+        {epic.step ? (
+          <span className="truncate font-mono text-ink-200">{epic.step}</span>
+        ) : (
+          <span className="truncate">{epic.kind === "thread" ? "Thread" : (epic.workflow ?? "workflow")}</span>
+        )}
+        {modelLabel && (
           <>
             <span aria-hidden>·</span>
-            <span className="truncate font-mono text-ink-300">{epic.step}</span>
+            <span className="truncate font-medium text-ink-200">{modelLabel}</span>
           </>
         )}
-        <span aria-hidden>·</span>
-        <span className="shrink-0">{epic.events} events</span>
-      </p>
+        {whereLabel && (
+          <>
+            <span aria-hidden>·</span>
+            <WhereBadge where={whereLabel} kind={epic.whereKind} />
+          </>
+        )}
+        {!modelLabel && !whereLabel && (
+          <>
+            <span aria-hidden>·</span>
+            <span className="shrink-0">{epic.events} events</span>
+          </>
+        )}
+      </div>
 
       {epic.kind === "epic" && (
         <div className="pointer-events-none relative mt-3.5">

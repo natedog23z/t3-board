@@ -10,7 +10,9 @@ import {
   type RelayEventData,
 } from "./relay-types";
 import {
+  decodeExec,
   decodeStages,
+  encodeExec,
   encodeStages,
   endedStatus,
   extractLinks,
@@ -20,6 +22,7 @@ import {
   progressFromSteps,
   STAGE_LABELS,
   type EpicStatus,
+  type RuntimeKind,
   type WorkflowStepSnapshot,
 } from "./steps";
 
@@ -289,10 +292,10 @@ export function rootPatch(
     if (encoded && encoded !== current.stages) set.stages = encoded;
     if (isNewer || !current.stage) {
       if (snapProgress.step) set.step = labelValue(snapProgress.step, 64)!;
-      if (snapProgress.stage) set.stage = snapProgress.stage;
-      if (snapProgress.stepOk === true) set.stepok = "1";
-      else if (snapProgress.stepOk === false) set.stepok = "0";
-      else if (current.stepok !== undefined) unset.push("stepok");
+      if (snapProgress.stage) {
+        const okSuffix = snapProgress.stepOk === true ? ":1" : snapProgress.stepOk === false ? ":0" : "";
+        set.stage = `${snapProgress.stage}${okSuffix}`;
+      }
     }
   } else {
     const obs = observationForEvent(event);
@@ -307,15 +310,25 @@ export function rootPatch(
           labelValue(dataString(d, "step") ?? dataString(d, "phase"), 64) ??
           (obs.stage === "ci" ? "pr-watch" : obs.stage === "ship" ? "ship" : STAGE_LABELS[obs.stage].toLowerCase());
         set.step = stepName;
-        set.stage = obs.stage;
-        set.stepok = obs.ok === true ? "1" : obs.ok === false ? "0" : "";
-        if (set.stepok === "") {
-          delete set.stepok;
-          if (current.stepok !== undefined) unset.push("stepok");
-        }
+        const okSuffix = obs.ok === true ? ":1" : obs.ok === false ? ":0" : "";
+        set.stage = `${obs.stage}${okSuffix}`;
       }
     }
   }
+
+  // Model + runtime location packed into one `exec` label ("<model>|<where>|<whereKind>").
+  const prevExec = decodeExec(current.exec);
+  const nextModel = labelValue(dataString(d, "model"), 64);
+  const nextWhere = labelValue(dataString(d, "where"), 64);
+  const rawKind = dataString(d, "whereKind");
+  const nextKind: RuntimeKind | undefined =
+    rawKind === "cloud" || rawKind === "remote" || rawKind === "local" ? rawKind : undefined;
+  const mergedExec = encodeExec({
+    model: nextModel && (isNewer || !prevExec.model) ? nextModel : prevExec.model,
+    where: nextWhere && (isNewer || !prevExec.where) ? nextWhere : prevExec.where,
+    whereKind: nextKind && (isNewer || !prevExec.whereKind) ? nextKind : prevExec.whereKind,
+  });
+  if (mergedExec && mergedExec !== current.exec) set.exec = mergedExec;
 
   // Links: newer events win; older ones only fill gaps.
   // Keep root labels well under Vercel Board's 16-label limit: prNumber is parsed from `pr`,
@@ -336,9 +349,7 @@ export function rootPatch(
   describe("title", labelValue(titleFromData(d), 200));
   describe("workflow", sanitizeChannel(dataString(d, "workflow")) ?? undefined);
   const startedAt = dataString(d, "startedAt");
-  if (startedAt && (!current.started || Date.parse(startedAt) < Date.parse(current.started))) {
-    set.started = startedAt;
-  }
+  void startedAt;
 
   // Re-home a thread that originally landed in the default channel once a later event learns
   // its real project/repo channel (board channels themselves are immutable after post).
@@ -354,8 +365,8 @@ export function rootPatch(
     set.chan = targetChannel;
   }
 
-  // Prune legacy redundant labels so existing roots stay well under the 16-label cap.
-  for (const legacy of ["prnum", "project", "machine", "src", "parentrun"]) {
+  // Prune legacy redundant labels so existing roots stay strictly <= 15 (under Vercel Board's 16-label cap).
+  for (const legacy of ["prnum", "project", "machine", "src", "parentrun", "stepok", "started"]) {
     if (current[legacy] !== undefined) unset.push(legacy);
   }
 
@@ -464,7 +475,6 @@ async function ingestOne(team: Board, event: RelayEvent, options: IngestOptions)
       kind: group.kind,
       ...(group.kind === "epic" ? { run: labelValue(group.groupId, 128)! } : { thread: labelValue(group.groupId, 128)! }),
       status: "running",
-      started: event.timestamp,
       ...(startsRoot ? patch.set : {}),
     };
     root = await writer.post(group.channel, { text: rootText(event, group, startsRoot), labels, id: group.rootKey });
