@@ -48,7 +48,7 @@ const STAGE_PATTERNS: [Stage, RegExp][] = [
   ["plan", /^(plan|planning|spec|design)/i],
   ["build", /^(build|implement|fix|code|dev)/i],
   ["qa", /^(qa|test|verify|browser[-_]?qa)/i],
-  ["ci", /^(ci|pr|checks|preview|ready[-_]?to[-_]?merge)/i],
+  ["ci", /^(ci(?:$|[-_\s])|pr(?:$|[-_\s])|pull[-_]?request|checks|preview|ready[-_]?to[-_]?merge)/i],
   ["ship", /^(ship|merge|merged|done)/i],
 ];
 
@@ -87,6 +87,55 @@ export function endedStatus(data: { outcome?: unknown; merged?: unknown; mergeSh
   if (outcome === "cancelled" || outcome === "canceled") return "cancelled";
   if (["stopped", "failed", "error", "aborted"].includes(outcome)) return "stopped";
   return "completed";
+}
+
+export interface WorkflowStepSnapshot {
+  name: string;
+  status: string;
+  kind?: string;
+  startedAt?: string | null;
+  endedAt?: string | null;
+}
+
+export interface SnapshotProgress {
+  rounds: Partial<Record<Stage, number>>;
+  stage?: Stage;
+  step?: string;
+  stepOk?: boolean;
+}
+
+const ACTIVE_STEP_STATUSES = new Set(["running", "waiting", "working", "starting", "queued", "preparing", "in_progress"]);
+const DONE_STEP_STATUSES = new Set(["completed", "complete", "succeeded", "success", "passed", "done", "approved"]);
+const FAIL_STEP_STATUSES = new Set(["failed", "failure", "error", "errored", "stopped", "cancelled", "canceled", "aborted", "timed_out"]);
+
+/**
+ * Computes authoritative stage rounds + current step from a T3 workflow's full steps array.
+ * Ignores infra/queue steps whose name doesn't match any of the 6 stages (e.g. `@pool:*`, `preflight`).
+ */
+export function progressFromSteps(steps: readonly WorkflowStepSnapshot[]): SnapshotProgress | null {
+  const rounds: Partial<Record<Stage, number>> = {};
+  let activeStep: { stage: Stage; name: string } | undefined;
+  let lastStep: { stage: Stage; name: string; ok?: boolean } | undefined;
+
+  for (const s of steps) {
+    if (!s || typeof s.name !== "string") continue;
+    const stage = stageForStep(s.name);
+    if (!stage) continue;
+    rounds[stage] = (rounds[stage] ?? 0) + 1;
+    const st = typeof s.status === "string" ? s.status.trim().toLowerCase() : "";
+    if (ACTIVE_STEP_STATUSES.has(st)) {
+      activeStep = { stage, name: s.name };
+    } else {
+      const ok = DONE_STEP_STATUSES.has(st) ? true : FAIL_STEP_STATUSES.has(st) ? false : undefined;
+      lastStep = { stage, name: s.name, ok };
+    }
+  }
+
+  if (!activeStep && !lastStep) return null;
+  if (activeStep) {
+    return { rounds, stage: activeStep.stage, step: activeStep.name, stepOk: undefined };
+  }
+  return { rounds, stage: lastStep!.stage, step: lastStep!.name, stepOk: lastStep!.ok };
 }
 
 /**

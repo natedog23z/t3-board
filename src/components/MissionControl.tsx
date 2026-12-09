@@ -8,7 +8,7 @@ import { EpicCard } from "./EpicCard";
 import { EpicDetailSheet } from "./EpicDetailSheet";
 import type { EpicsResponse } from "./types";
 
-const POLL_MS = 7_000;
+const POLL_MS = 3_000;
 type Tab = "active" | "shipped" | "all";
 type Conn = "live" | "syncing" | "offline";
 

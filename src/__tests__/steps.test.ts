@@ -7,6 +7,7 @@ import {
   extractLinks,
   observationForEvent,
   observationsFromLabels,
+  progressFromSteps,
   stageForStep,
   type StepObservation,
 } from "@/lib/steps";
@@ -140,5 +141,32 @@ describe("extractLinks", () => {
 
   it("drops unsafe URLs and malformed SHAs", () => {
     expect(extractLinks({ prUrl: "javascript:alert(1)", previewUrl: "not a url", headSha: "zzz" })).toEqual({});
+  });
+});
+
+describe("progressFromSteps", () => {
+  it("computes exact rounds and active step from T3 workflow steps", () => {
+    const snap = progressFromSteps([
+      { name: "@pool:run-epic", status: "completed" },
+      { name: "preflight", status: "completed" },
+      { name: "plan-v1", status: "completed" },
+      { name: "plan-review", status: "completed" },
+      { name: "plan-v2", status: "completed" },
+      { name: "build", status: "completed" },
+      { name: "track-vms-init", status: "completed" },
+      { name: "qa-r1", status: "completed" },
+      { name: "fix-r1", status: "completed" },
+      { name: "qa-r2", status: "running" },
+    ]);
+    expect(snap).toEqual({
+      rounds: { plan: 2, review: 1, build: 2, qa: 2 },
+      stage: "qa",
+      step: "qa-r2",
+      stepOk: undefined,
+    });
+    const labels = { stages: encodeStages(snap!.rounds), stage: snap!.stage, step: snap!.step };
+    expect(states(deriveProgress(observationsFromLabels(labels), "running"))).toBe(
+      "plan:completedx2 review:completed build:completedx2 qa:activex2 ci:pending ship:pending",
+    );
   });
 });

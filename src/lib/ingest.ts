@@ -17,8 +17,10 @@ import {
   isTerminal,
   observationForEvent,
   outcomeOk,
+  progressFromSteps,
   STAGE_LABELS,
   type EpicStatus,
+  type WorkflowStepSnapshot,
 } from "./steps";
 
 export type IngestStatus = "created" | "appended" | "duplicate" | "ignored" | "invalid";
@@ -83,12 +85,48 @@ const TYPE_TITLES: Record<string, string> = {
   "workflow.run_resumed": "Workflow resumed",
   "workflow.needs_input": "Needs input",
   "workflow.run_ended": "Workflow ended",
+  "workflow.state_synced": "Workflow synced",
   "thread.run_settled": "Step settled",
   "thread.needs_input": "Thread needs input",
   "pr.watch_wake": "PR update",
   "relay.stall": "Stalled",
   "relay.gap": "Relay gap",
 };
+
+function titleFromData(d: RelayEventData): string | undefined {
+  return dataString(d, "title") ?? dataString(d, "runTitle");
+}
+
+function parseStepsSnapshot(d: RelayEventData): WorkflowStepSnapshot[] | null {
+  if (!Array.isArray(d.steps)) return null;
+  const out: WorkflowStepSnapshot[] = [];
+  for (const item of d.steps) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const rec = item as Record<string, unknown>;
+    if (typeof rec.name !== "string" || typeof rec.status !== "string") continue;
+    out.push({
+      name: rec.name,
+      status: rec.status,
+      ...(typeof rec.kind === "string" ? { kind: rec.kind } : {}),
+      ...(typeof rec.startedAt === "string" ? { startedAt: rec.startedAt } : {}),
+      ...(typeof rec.endedAt === "string" ? { endedAt: rec.endedAt } : {}),
+    });
+  }
+  return out.length > 0 ? out : null;
+}
+
+function channelFromData(d: RelayEventData, options: IngestOptions): string {
+  const projectId = dataString(d, "projectId");
+  if (options.channelFor) return options.channelFor(projectId);
+  if (projectId) return channelForProject(projectId);
+  const repo = dataString(d, "repo");
+  if (repo) {
+    const repoName = repo.includes("/") ? repo.split("/").pop() : repo;
+    const clean = sanitizeChannel(repoName);
+    if (clean) return clean;
+  }
+  return channelForProject(undefined);
+}
 
 export function eventTitle(type: string): string {
   return TYPE_TITLES[type] ?? type;
@@ -151,7 +189,7 @@ export interface IngestOptions {
 
 export function groupingFor(event: RelayEvent, options: IngestOptions = {}): Grouping | null {
   const d = event.data;
-  const channel = (options.channelFor ?? channelForProject)(dataString(d, "projectId"));
+  const channel = channelFromData(d, options);
   const wf = dataString(d, "workflowRunId");
   if (wf) return { kind: "epic", rootKey: idempotencyKey("wf", wf), groupId: wf, channel };
   const th = dataString(d, "parentThreadId") ?? dataString(d, "threadId");
@@ -181,6 +219,17 @@ export interface RootPatch {
   unset: string[];
 }
 
+function statusFromWorkflowSync(d: RelayEventData): EpicStatus | undefined {
+  const wfStatus = dataString(d, "workflowStatus")?.toLowerCase();
+  if (!wfStatus) return undefined;
+  if (wfStatus === "running" || wfStatus === "waiting") return "running";
+  if (wfStatus === "paused") return "paused";
+  if (wfStatus === "completed" || wfStatus === "stopped" || wfStatus === "cancelled" || wfStatus === "canceled") {
+    return endedStatus({ outcome: dataString(d, "outcome") ?? wfStatus, merged: d.merged, mergeSha: d.mergeSha });
+  }
+  return undefined;
+}
+
 /**
  * How one event changes a root's labels, given the labels it has now. Out-of-order safe:
  * `updated` holds the newest event timestamp seen, and status/step only move for events at or
@@ -201,6 +250,12 @@ export function rootPatch(current: Record<string, string>, event: RelayEvent, ki
     const locked = isTerminal(currentStatus);
     if (event.type === "workflow.run_ended") {
       if (!locked || isNewer) status = endedStatus(d);
+    } else if (event.type === "workflow.state_synced") {
+      const synced = statusFromWorkflowSync(d);
+      if (synced) {
+        if (!locked) status = synced;
+        else if (currentStatus === "completed" && synced === "merged") status = "merged";
+      }
     } else if (!locked && isNewer) {
       if (PAUSE_TYPES.has(event.type)) status = "paused";
       else if (["workflow.run_resumed", "workflow.run_started", "thread.run_settled", "pr.watch_wake"].includes(event.type)) status = "running";
@@ -220,24 +275,39 @@ export function rootPatch(current: Record<string, string>, event: RelayEvent, ki
     else if (current.blocker) unset.push("blocker");
   } else if (status && current.blocker) unset.push("blocker");
 
-  // Step progress: rounds accumulate whatever the order; the current step follows the newest event.
-  const obs = observationForEvent(event);
-  if (obs) {
-    const rounds = decodeStages(current.stages);
-    if (event.type === "thread.run_settled") rounds[obs.stage] = (rounds[obs.stage] ?? 0) + 1;
-    else rounds[obs.stage] = Math.max(rounds[obs.stage] ?? 0, 1);
-    const encoded = encodeStages(rounds);
-    if (encoded !== current.stages) set.stages = encoded;
-    if (isNewer) {
-      const stepName =
-        labelValue(dataString(d, "step") ?? dataString(d, "phase"), 64) ??
-        (obs.stage === "ci" ? "pr-watch" : obs.stage === "ship" ? "ship" : STAGE_LABELS[obs.stage].toLowerCase());
-      set.step = stepName;
-      set.stage = obs.stage;
-      set.stepok = obs.ok === true ? "1" : obs.ok === false ? "0" : "";
-      if (set.stepok === "") {
-        delete set.stepok;
-        if (current.stepok !== undefined) unset.push("stepok");
+  // Step progress: if the event carries T3's authoritative `steps` list, compute directly from it;
+  // otherwise fold individual step observations incrementally.
+  const stepsSnapshot = parseStepsSnapshot(d);
+  const snapProgress = stepsSnapshot ? progressFromSteps(stepsSnapshot) : null;
+  if (snapProgress) {
+    const encoded = encodeStages(snapProgress.rounds);
+    if (encoded && encoded !== current.stages) set.stages = encoded;
+    if (isNewer || !current.stage) {
+      if (snapProgress.step) set.step = labelValue(snapProgress.step, 64)!;
+      if (snapProgress.stage) set.stage = snapProgress.stage;
+      if (snapProgress.stepOk === true) set.stepok = "1";
+      else if (snapProgress.stepOk === false) set.stepok = "0";
+      else if (current.stepok !== undefined) unset.push("stepok");
+    }
+  } else {
+    const obs = observationForEvent(event);
+    if (obs) {
+      const rounds = decodeStages(current.stages);
+      if (event.type === "thread.run_settled") rounds[obs.stage] = (rounds[obs.stage] ?? 0) + 1;
+      else rounds[obs.stage] = Math.max(rounds[obs.stage] ?? 0, 1);
+      const encoded = encodeStages(rounds);
+      if (encoded !== current.stages) set.stages = encoded;
+      if (isNewer) {
+        const stepName =
+          labelValue(dataString(d, "step") ?? dataString(d, "phase"), 64) ??
+          (obs.stage === "ci" ? "pr-watch" : obs.stage === "ship" ? "ship" : STAGE_LABELS[obs.stage].toLowerCase());
+        set.step = stepName;
+        set.stage = obs.stage;
+        set.stepok = obs.ok === true ? "1" : obs.ok === false ? "0" : "";
+        if (set.stepok === "") {
+          delete set.stepok;
+          if (current.stepok !== undefined) unset.push("stepok");
+        }
       }
     }
   }
@@ -252,15 +322,20 @@ export function rootPatch(current: Record<string, string>, event: RelayEvent, ki
   fill("preview", urlLabel(links.preview));
   fill("sha", links.sha);
 
-  // Descriptive labels: run_started is authoritative; anything else only fills gaps.
+  // Descriptive labels: run_started / state_synced are authoritative; anything else fills gaps.
   const describe = (key: string, value: string | undefined) => {
-    if (value && (event.type === "workflow.run_started" || !current[key]) && current[key] !== value) set[key] = value;
+    const authoritative = event.type === "workflow.run_started" || event.type === "workflow.state_synced";
+    if (value && (authoritative || !current[key]) && current[key] !== value) set[key] = value;
   };
-  describe("title", labelValue(dataString(d, "title"), 200));
+  describe("title", labelValue(titleFromData(d), 200));
   describe("workflow", sanitizeChannel(dataString(d, "workflow")) ?? undefined);
   describe("project", labelValue(dataString(d, "projectId"), 128));
   describe("machine", labelValue(event.machine, 128));
   describe("parentrun", labelValue(dataString(d, "parentWorkflowRunId"), 128));
+  const startedAt = dataString(d, "startedAt");
+  if (startedAt && (!current.started || Date.parse(startedAt) < Date.parse(current.started))) {
+    set.started = startedAt;
+  }
 
   for (const key of unset) delete set[key];
   return { set, unset: [...new Set(unset)].filter((k) => current[k] !== undefined) };
@@ -296,7 +371,7 @@ async function freshLabels(writer: Board, root: MessageView): Promise<Record<str
 function rootText(event: RelayEvent, group: Grouping, embedEvent: boolean): string {
   const d = event.data;
   const title =
-    dataString(d, "title") ??
+    titleFromData(d) ??
     (group.kind === "epic" ? `Workflow ${dataString(d, "workflow") ?? "run"}` : `Thread ${group.groupId.slice(0, 12)}`);
   const meta: string[] = [];
   if (group.kind === "epic") {
@@ -318,9 +393,18 @@ function rootText(event: RelayEvent, group: Grouping, embedEvent: boolean): stri
   })}`;
 }
 
+const QUIET_WORKFLOWS = new Set(["save-queue"]);
+
 async function ingestOne(team: Board, event: RelayEvent, options: IngestOptions): Promise<IngestResult> {
   const base = { eventId: event.eventId, type: event.type };
   if (event.type === "relay.tick") return { ...base, status: "ignored", reason: "heartbeat" };
+
+  const wfName = dataString(event.data, "workflow");
+  const outcome = dataString(event.data, "outcome");
+  const wfStatus = dataString(event.data, "workflowStatus");
+  if (wfName && QUIET_WORKFLOWS.has(wfName) && (outcome === "completed" || wfStatus === "completed" || event.type === "workflow.run_started")) {
+    return { ...base, status: "ignored", reason: `quiet workflow ${wfName}` };
+  }
 
   const group = groupingFor(event, options);
   if (!group) return { ...base, status: "ignored", reason: "no workflowRunId or threadId to group by" };

@@ -252,4 +252,66 @@ describe("helpers", () => {
     const e = parseRelayEvent(ev("thread.run_settled", { workflowRunId: "z", step: "build" }));
     expect(rootPatch({ status: "merged", updated: "2020-01-01T00:00:00Z" }, e, "epic").set.status).toBeUndefined();
   });
+
+  it("syncs runTitle, steps snapshot, repo channel fallback, and upgrades completed to merged", async () => {
+    await ingestEvent(team, ev("thread.run_settled", { projectId: PROJECT, workflowRunId: "run_sync", outcome: "completed" }));
+    await ingestEvent(
+      team,
+      ev("workflow.state_synced", {
+        workflowRunId: "run_sync",
+        workflow: "run-epic",
+        runTitle: "[epic-crab-lb-backend] Global API",
+        workflowStatus: "waiting",
+        repo: "natedog23z/crab-dodger",
+        steps: [
+          { name: "plan-v1", status: "completed" },
+          { name: "plan-review", status: "completed" },
+          { name: "build", status: "completed" },
+          { name: "qa-r1", status: "completed" },
+          { name: "fix-r1", status: "completed" },
+          { name: "qa-r2", status: "running" },
+        ],
+        prUrl: "https://github.com/natedog23z/crab-dodger/pull/22",
+      }),
+    );
+    const list = await listEpics(team, { status: "active" });
+    expect(list.epics[0]).toMatchObject({
+      title: "[epic-crab-lb-backend] Global API",
+      workflow: "run-epic",
+      step: "qa-r2",
+      status: "running",
+      prNumber: "22",
+    });
+    expect(list.epics[0]!.progress.find((s) => s.stage === "qa")).toMatchObject({ state: "active", rounds: 2 });
+
+    // Upgrade completed -> merged via state_synced carrying mergeSha
+    await ingestEvent(team, ev("workflow.run_ended", { workflowRunId: "run_sync", workflow: "run-epic", outcome: "completed" }));
+    await ingestEvent(
+      team,
+      ev("workflow.state_synced", {
+        workflowRunId: "run_sync",
+        workflow: "run-epic",
+        workflowStatus: "completed",
+        outcome: "merged",
+        mergeSha: "3a08ce1f34b3602bd3dfce5ebd9bc4ec3c10bb46",
+      }),
+    );
+    const shipped = await listEpics(team, { status: "shipped" });
+    expect(shipped.epics[0]).toMatchObject({ status: "merged", sha: "3a08ce1f34b3602bd3dfce5ebd9bc4ec3c10bb46" });
+
+    // Repo fallback channel when projectId is omitted
+    await ingestEvent(
+      team,
+      ev("workflow.state_synced", {
+        workflowRunId: "run_repo_only",
+        workflow: "run-epic",
+        title: "HUD Epic",
+        workflowStatus: "waiting",
+        repo: "natedog23z/crab-dodger",
+        steps: [{ name: "plan-v1", status: "running" }],
+      }),
+    );
+    const all = await listEpics(team, { status: "active", channel: "crab-dodger" });
+    expect(all.epics.some((e) => e.title === "HUD Epic")).toBe(true);
+  });
 });
