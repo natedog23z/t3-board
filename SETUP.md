@@ -114,10 +114,11 @@ or edit the file by hand:
     { "name": "board", "url": "https://<your-domain>/api/t3-relay", "keychainService": "t3-relay-board" }
   ],
   "routes": {
-    "a5c06baf-2ec9-4e09-9876-6ed02269b794": ["crab-dodger", "board"],
+    "a5c06baf-2ec9-4e09-9876-6ed02269b794": ["jake", "crab-dodger", "board"],
     "a931b715-234b-41e1-a1c7-e2aaad8878b6": ["up", "board"],
-    "5d8c7e67-6451-4d3e-8ba4-363bd7513312": ["prospect", "board"]
-  }
+    "5d8c7e67-6451-4d3e-8ba4-363bd7513312": ["jake", "prospect", "board"]
+  },
+  "default": ["jake", "board"]
 }
 ```
 

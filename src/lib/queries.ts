@@ -220,10 +220,11 @@ export function timelineEntry(message: MessageView): TimelineEntry | null {
 export async function getEpicDetail(team: Board, id: string): Promise<EpicDetail | null> {
   const view = await team.thread(id, { limit: 500 });
   if (!isEpicRoot(view.message)) return null;
-  const entries = [view.message, ...view.replies]
+  const liveReplies = view.replies.filter((m) => !m.deleted);
+  const entries = [view.message, ...liveReplies]
     .filter((m) => !m.deleted)
     .map(timelineEntry)
     .filter((e): e is TimelineEntry => e !== null)
     .sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
-  return { ...summarize(view.message, view.replies.length), timeline: entries };
+  return { ...summarize(view.message, liveReplies.length), timeline: entries };
 }

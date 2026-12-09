@@ -336,22 +336,23 @@ async function ingestOne(team: Board, event: RelayEvent, options: IngestOptions)
   let root = await findPosted(writer, group.rootKey);
   const startsRoot = group.kind === "epic" && event.type === "workflow.run_started";
 
+  const srcId = labelValue(event.eventId, 128)!;
   if (!root) {
     const patch = rootPatch({}, event, group.kind);
     const labels: Record<string, string> = {
       kind: group.kind,
       ...(group.kind === "epic" ? { run: labelValue(group.groupId, 128)! } : { thread: labelValue(group.groupId, 128)! }),
       status: "running",
-      src: labelValue(event.eventId, 128)!,
+      src: srcId,
       started: event.timestamp,
       ...(startsRoot ? patch.set : {}),
     };
     root = await writer.post(group.channel, { text: rootText(event, group, startsRoot), labels, id: group.rootKey });
     // Our post made the root only if it carries our event as its source (a concurrent delivery may have won).
-    if (startsRoot && root.labels.src === labels.src) {
+    if (startsRoot && root.labels.src === srcId) {
       return { ...base, status: "created", channel: root.channel, rootKey: group.rootKey, rootId: root.id, messageId: root.id };
     }
-  } else if (startsRoot && root.labels.src === event.eventId) {
+  } else if (startsRoot && root.labels.src === srcId) {
     return { ...base, status: "duplicate", channel: root.channel, rootKey: group.rootKey, rootId: root.id, messageId: root.id };
   }
 

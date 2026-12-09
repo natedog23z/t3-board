@@ -52,15 +52,18 @@ export function MissionControl({
   const [now, setNow] = useState(() => Date.now());
   const [seeding, setSeeding] = useState(false);
   const inflight = useRef<AbortController | null>(null);
+  const urlReady = useRef(false);
 
   // Filters live in the URL so a Home Screen launch or a shared link keeps them.
   useEffect(() => {
     const s = readUrlState();
     setTab(s.tab);
     setChannel(s.channel);
+    urlReady.current = true;
   }, []);
 
   useEffect(() => {
+    if (!urlReady.current) return;
     const params = new URLSearchParams(window.location.search);
     if (tab === "active") params.delete("status");
     else params.set("status", tab);

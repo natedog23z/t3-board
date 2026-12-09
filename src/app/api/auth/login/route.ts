@@ -33,10 +33,11 @@ export async function POST(request: Request) {
     return NextResponse.redirect(url, 303);
   }
 
+  const isHttps = request.headers.get("x-forwarded-proto") === "https" || new URL(request.url).protocol === "https:";
   const response = json ? NextResponse.json({ ok: true, next }) : NextResponse.redirect(new URL(next, request.url), 303);
   response.cookies.set(SESSION_COOKIE, await createSessionToken(expected), {
     httpOnly: true,
-    secure: process.env.NODE_ENV === "production",
+    secure: isHttps,
     sameSite: "lax",
     path: "/",
     maxAge: Math.floor(SESSION_TTL_MS / 1000),

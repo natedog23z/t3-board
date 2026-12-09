@@ -86,6 +86,10 @@ export function EpicDetailSheet({
     const controller = new AbortController();
     fetch(`/api/epics/${encodeURIComponent(id)}`, { cache: "no-store", signal: controller.signal })
       .then(async (res) => {
+        if (res.status === 401) {
+          window.location.href = `/login?next=${encodeURIComponent(window.location.pathname + window.location.search)}`;
+          return;
+        }
         const body = (await res.json()) as { ok: boolean; epic?: EpicDetail; error?: string };
         if (!res.ok || !body.epic) throw new Error(body.error ?? `HTTP ${res.status}`);
         setDetail(body.epic);
