@@ -1,0 +1,229 @@
+import type { Board, ChannelView, MessageView, ThreadSummaryView } from "@vercel/board";
+import { EVENT_FENCE, ROOT_FENCE, eventTitle } from "./ingest";
+import {
+  ACTIVE_STATUSES,
+  SHIPPED_STATUSES,
+  deriveProgress,
+  extractLinks,
+  normalizeStatus,
+  observationForEvent,
+  observationsFromLabels,
+  outcomeOk,
+  type EpicStatus,
+  type StageProgress,
+} from "./steps";
+
+export type StatusFilter = "active" | "shipped" | "all";
+
+export interface EpicSummary {
+  id: string;
+  channel: string;
+  kind: "epic" | "thread";
+  title: string;
+  status: EpicStatus;
+  workflow?: string;
+  runId?: string;
+  threadId?: string;
+  step?: string;
+  blocker?: string;
+  pr?: string;
+  prNumber?: string;
+  preview?: string;
+  sha?: string;
+  machine?: string;
+  startedAt: string;
+  updatedAt: string;
+  events: number;
+  progress: StageProgress[];
+}
+
+export interface TimelineEntry {
+  id: string;
+  at: string;
+  type: string;
+  title: string;
+  step?: string;
+  stage?: string;
+  outcome?: string;
+  ok?: boolean;
+  summary?: string;
+  reason?: string;
+  pr?: string;
+  prNumber?: string;
+  preview?: string;
+  sha?: string;
+  mergeSha?: string;
+  machine?: string;
+  /** Markdown as posted, without the structured block (for events the parser doesn't know). */
+  text: string;
+}
+
+export interface EpicDetail extends EpicSummary {
+  timeline: TimelineEntry[];
+}
+
+const FENCE_RE = (fence: string) => new RegExp("```" + fence + "\\n([\\s\\S]*?)\\n```");
+
+/** The structured block a message carries, or null. */
+export function parseFence(text: string, fence: string = EVENT_FENCE): Record<string, unknown> | null {
+  const match = FENCE_RE(fence).exec(text);
+  if (!match) return null;
+  try {
+    const value: unknown = JSON.parse(match[1]!);
+    return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
+function stripFences(text: string): string {
+  return text
+    .replace(new RegExp("```(?:" + EVENT_FENCE + "|" + ROOT_FENCE + ")\\n[\\s\\S]*?\\n```", "g"), "")
+    .trim();
+}
+
+function isEpicRoot(message: MessageView): boolean {
+  return !message.re && (message.labels.kind === "epic" || message.labels.kind === "thread");
+}
+
+export function summarize(message: MessageView, replies: number): EpicSummary {
+  const l = message.labels;
+  const status = normalizeStatus(l.status);
+  const kind = l.kind === "thread" ? "thread" : "epic";
+  const firstLine = /^###\s+(.+)$/m.exec(message.text)?.[1]?.trim();
+  return {
+    id: message.id,
+    channel: message.channel,
+    kind,
+    title: l.title || firstLine || (kind === "epic" ? "Workflow run" : "Thread"),
+    status,
+    workflow: l.workflow,
+    runId: l.run,
+    threadId: l.thread,
+    step: l.step,
+    blocker: l.blocker,
+    pr: l.pr,
+    prNumber: l.prnum,
+    preview: l.preview,
+    sha: l.sha,
+    machine: l.machine,
+    startedAt: l.started || message.createdAt,
+    updatedAt: l.updated || message.editedAt || message.createdAt,
+    // The root counts as one event when it embedded the run_started.
+    events: replies + (l.src && message.text.includes("```" + EVENT_FENCE) ? 1 : 0),
+    progress: deriveProgress(observationsFromLabels(l), status),
+  };
+}
+
+export function matchesStatus(status: EpicStatus, filter: StatusFilter): boolean {
+  if (filter === "active") return ACTIVE_STATUSES.includes(status);
+  if (filter === "shipped") return SHIPPED_STATUSES.includes(status);
+  return true;
+}
+
+/** Every channel, across pages. */
+export async function listChannels(team: Board): Promise<string[]> {
+  const paths: string[] = [];
+  let after: string | undefined;
+  for (let page = 0; page < 50; page++) {
+    const result = await team.channels({ limit: 200, ...(after ? { after } : {}) });
+    paths.push(...result.channels.map((ch: ChannelView) => ch.path));
+    if (!result.next) break;
+    after = result.next;
+  }
+  return paths;
+}
+
+/**
+ * Epics across channels. Vercel's hosted board answers `threads()` with no channel with 501
+ * not_supported, so this lists channels and reads each one's threads in parallel.
+ */
+export async function listEpics(
+  team: Board,
+  options: { channel?: string; status?: StatusFilter; limit?: number } = {},
+): Promise<{ epics: EpicSummary[]; channels: { path: string; count: number; active: number }[] }> {
+  const limit = Math.min(Math.max(options.limit ?? 60, 1), 200);
+  const all = await listChannels(team);
+  const pages = await Promise.all(
+    all.map(async (path) => {
+      try {
+        const page = await team.threads({ channel: path, limit });
+        return page.threads;
+      } catch (error) {
+        console.warn(`[t3-board] reading channel ${path} failed:`, (error as Error).message);
+        return [] as ThreadSummaryView[];
+      }
+    }),
+  );
+
+  const epics = pages
+    .flat()
+    .filter((t) => isEpicRoot(t.message))
+    .map((t) => summarize(t.message, t.replies));
+
+  const counts = new Map<string, { count: number; active: number }>();
+  for (const epic of epics) {
+    const entry = counts.get(epic.channel) ?? { count: 0, active: 0 };
+    entry.count += 1;
+    if (ACTIVE_STATUSES.includes(epic.status)) entry.active += 1;
+    counts.set(epic.channel, entry);
+  }
+
+  const status = options.status ?? "active";
+  const filtered = epics
+    .filter((e) => (!options.channel || e.channel === options.channel) && matchesStatus(e.status, status))
+    .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))
+    .slice(0, limit);
+
+  return {
+    epics: filtered,
+    channels: [...counts.entries()]
+      .map(([path, c]) => ({ path, ...c }))
+      .sort((a, b) => b.active - a.active || b.count - a.count || a.path.localeCompare(b.path)),
+  };
+}
+
+function str(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim() !== "" ? value : undefined;
+}
+
+export function timelineEntry(message: MessageView): TimelineEntry | null {
+  const block = parseFence(message.text, EVENT_FENCE);
+  if (!block) return null;
+  const type = str(block.type) ?? "event";
+  const data = (block.data && typeof block.data === "object" ? block.data : {}) as Record<string, unknown>;
+  const links = extractLinks(data);
+  const outcome = str(data.outcome);
+  const obs = observationForEvent({ type, data });
+  return {
+    id: message.id,
+    at: str(block.timestamp) ?? message.createdAt,
+    type,
+    title: eventTitle(type),
+    step: str(data.step) ?? str(data.phase),
+    stage: obs?.stage,
+    outcome,
+    ok: outcomeOk(outcome),
+    summary: str(data.summary) ?? str(data.message),
+    reason: str(data.reason),
+    pr: links.pr,
+    prNumber: links.prNumber,
+    preview: links.preview,
+    sha: links.headSha ?? links.sha,
+    mergeSha: links.mergeSha,
+    machine: str(block.machine),
+    text: stripFences(message.text),
+  };
+}
+
+/** One epic with its whole timeline, oldest first (by event timestamp, so late deliveries sort in). */
+export async function getEpicDetail(team: Board, id: string): Promise<EpicDetail | null> {
+  const view = await team.thread(id, { limit: 500 });
+  if (!isEpicRoot(view.message)) return null;
+  const entries = [view.message, ...view.replies]
+    .filter((m) => !m.deleted)
+    .map(timelineEntry)
+    .filter((e): e is TimelineEntry => e !== null)
+    .sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+  return { ...summarize(view.message, view.replies.length), timeline: entries };
+}

@@ -1,0 +1,397 @@
+import { createHash } from "node:crypto";
+import { BoardError, type Board, type MessageView } from "@vercel/board";
+import { getWriter } from "./board";
+import { channelForProject, sanitizeChannel } from "./config";
+import {
+  dataString,
+  InvalidRelayEvent,
+  parseRelayEvent,
+  type RelayEvent,
+  type RelayEventData,
+} from "./relay-types";
+import {
+  decodeStages,
+  encodeStages,
+  endedStatus,
+  extractLinks,
+  isTerminal,
+  observationForEvent,
+  outcomeOk,
+  STAGE_LABELS,
+  type EpicStatus,
+} from "./steps";
+
+export type IngestStatus = "created" | "appended" | "duplicate" | "ignored" | "invalid";
+
+export interface IngestResult {
+  eventId?: string;
+  type?: string;
+  status: IngestStatus;
+  channel?: string;
+  rootKey?: string;
+  rootId?: string;
+  messageId?: string;
+  reason?: string;
+}
+
+export const EVENT_FENCE = "t3-event";
+export const ROOT_FENCE = "t3-root";
+
+/* ------------------------------------------------------------------------------------------ */
+/* Keys, labels, and text                                                                     */
+/* ------------------------------------------------------------------------------------------ */
+
+/** An idempotency key: `<prefix>-<id>`, hashed when the id is long or has unusual characters. */
+export function idempotencyKey(prefix: "wf" | "th" | "evt", id: string): string {
+  const clean = /^[A-Za-z0-9_.:-]{1,100}$/.test(id) ? id : createHash("sha256").update(id).digest("hex").slice(0, 40);
+  return `${prefix}-${clean}`;
+}
+
+/** A LabelValue: no control characters, at most 256 chars. Returns undefined when empty. */
+export function labelValue(value: unknown, max = 256): string | undefined {
+  if (value === undefined || value === null) return undefined;
+  const s = String(value).replace(/\p{Cc}+/gu, " ").replace(/\s+/g, " ").trim();
+  if (s === "") return undefined;
+  return s.length > max ? `${s.slice(0, max - 1)}…` : s;
+}
+
+/** A URL label: kept only if it fits whole (a truncated URL is worse than none). */
+function urlLabel(value: string | undefined): string | undefined {
+  if (!value || value.length > 256 || /\p{Cc}/u.test(value)) return undefined;
+  return value;
+}
+
+/** JSON safe to put inside a ``` fence: backticks are escaped as ` (still valid JSON). */
+export function fencedJson(fence: string, value: unknown): string {
+  const json = JSON.stringify(value, null, 2).replace(/`/g, "\\u0060");
+  return `\`\`\`${fence}\n${json}\n\`\`\``;
+}
+
+function short(text: string | undefined, max: number): string | undefined {
+  if (!text) return undefined;
+  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+}
+
+/** Inline-code-safe text (no backticks, single line). */
+function code(text: string): string {
+  return `\`${text.replace(/`/g, "'").replace(/\s+/g, " ").slice(0, 120)}\``;
+}
+
+const TYPE_TITLES: Record<string, string> = {
+  "workflow.run_started": "Workflow started",
+  "workflow.run_paused": "Workflow paused",
+  "workflow.run_resumed": "Workflow resumed",
+  "workflow.needs_input": "Needs input",
+  "workflow.run_ended": "Workflow ended",
+  "thread.run_settled": "Step settled",
+  "thread.needs_input": "Thread needs input",
+  "pr.watch_wake": "PR update",
+  "relay.stall": "Stalled",
+  "relay.gap": "Relay gap",
+};
+
+export function eventTitle(type: string): string {
+  return TYPE_TITLES[type] ?? type;
+}
+
+/** Human-readable markdown for one event, followed by its structured ```t3-event block. */
+export function eventMarkdown(event: RelayEvent): string {
+  const d = event.data;
+  const step = dataString(d, "step") ?? dataString(d, "phase");
+  const outcome = dataString(d, "outcome");
+  const ok = outcomeOk(outcome);
+  const head = [`**${eventTitle(event.type)}**`];
+  if (step) head.push(code(step));
+  if (outcome) head.push(ok === true ? `✅ ${outcome}` : ok === false ? `❌ ${outcome}` : outcome);
+  if (event.type === "workflow.run_ended") head.push(`→ ${endedStatus(d)}`);
+  const lines = [head.join(" · ")];
+
+  const body = short(dataString(d, "summary") ?? dataString(d, "message"), 4000);
+  if (body) lines.push("", body);
+  const reason = short(dataString(d, "reason"), 1000);
+  if (reason) lines.push("", `> ${reason.replace(/\n/g, "\n> ")}`);
+  if (event.type === "relay.stall" && dataString(d, "stallKind")) lines.push("", `Stall: ${code(dataString(d, "stallKind")!)}`);
+
+  const links = extractLinks(d);
+  const refs: string[] = [];
+  if (links.pr) refs.push(`[PR${links.prNumber ? ` #${links.prNumber}` : ""}](${links.pr})`);
+  if (links.preview) refs.push(`[Preview](${links.preview})`);
+  if (links.mergeSha) refs.push(`merged ${code(links.mergeSha.slice(0, 12))}`);
+  else if (links.sha) refs.push(`head ${code(links.sha.slice(0, 12))}`);
+  if (refs.length) lines.push("", refs.join(" · "));
+
+  lines.push(
+    "",
+    fencedJson(EVENT_FENCE, {
+      eventId: event.eventId,
+      type: event.type,
+      timestamp: event.timestamp,
+      machine: event.machine,
+      data: d,
+    }),
+  );
+  return lines.join("\n");
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Grouping                                                                                    */
+/* ------------------------------------------------------------------------------------------ */
+
+export interface Grouping {
+  kind: "epic" | "thread";
+  rootKey: string;
+  groupId: string;
+  channel: string;
+}
+
+export interface IngestOptions {
+  /** Overrides the projectId → channel mapping (T3_BOARD_PROJECT_MAP by default). */
+  channelFor?: (projectId: string | undefined) => string;
+}
+
+export function groupingFor(event: RelayEvent, options: IngestOptions = {}): Grouping | null {
+  const d = event.data;
+  const channel = (options.channelFor ?? channelForProject)(dataString(d, "projectId"));
+  const wf = dataString(d, "workflowRunId");
+  if (wf) return { kind: "epic", rootKey: idempotencyKey("wf", wf), groupId: wf, channel };
+  const th = dataString(d, "parentThreadId") ?? dataString(d, "threadId");
+  if (th) return { kind: "thread", rootKey: idempotencyKey("th", th), groupId: th, channel };
+  return null;
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Root label patch                                                                            */
+/* ------------------------------------------------------------------------------------------ */
+
+const PAUSE_TYPES = new Set(["workflow.run_paused", "workflow.needs_input", "relay.stall", "thread.needs_input"]);
+
+function blockerFor(event: RelayEvent): string {
+  const d = event.data;
+  return (
+    labelValue(dataString(d, "reason")) ??
+    labelValue(dataString(d, "message")) ??
+    labelValue(dataString(d, "summary")) ??
+    (dataString(d, "stallKind") ? `stalled: ${dataString(d, "stallKind")}` : undefined) ??
+    eventTitle(event.type)
+  );
+}
+
+export interface RootPatch {
+  set: Record<string, string>;
+  unset: string[];
+}
+
+/**
+ * How one event changes a root's labels, given the labels it has now. Out-of-order safe:
+ * `updated` holds the newest event timestamp seen, and status/step only move for events at or
+ * after it. Terminal statuses (merged/completed/stopped/cancelled) are never reverted on epics.
+ */
+export function rootPatch(current: Record<string, string>, event: RelayEvent, kind: "epic" | "thread"): RootPatch {
+  const set: Record<string, string> = {};
+  const unset: string[] = [];
+  const d = event.data;
+  const ts = event.timestamp;
+  const isNewer = !current.updated || Date.parse(ts) >= Date.parse(current.updated);
+  if (isNewer) set.updated = ts;
+
+  const currentStatus = current.status as EpicStatus | undefined;
+  let status: EpicStatus | undefined;
+
+  if (kind === "epic") {
+    const locked = isTerminal(currentStatus);
+    if (event.type === "workflow.run_ended") {
+      if (!locked || isNewer) status = endedStatus(d);
+    } else if (!locked && isNewer) {
+      if (PAUSE_TYPES.has(event.type)) status = "paused";
+      else if (["workflow.run_resumed", "workflow.run_started", "thread.run_settled", "pr.watch_wake"].includes(event.type)) status = "running";
+    }
+  } else if (isNewer) {
+    const ok = outcomeOk(dataString(d, "outcome"));
+    if (PAUSE_TYPES.has(event.type)) status = "paused";
+    else if (event.type === "thread.run_settled") status = ok === false ? "stopped" : ok === true ? "completed" : "running";
+    else if (event.type !== "relay.gap") status = "running";
+  }
+
+  if (status && status !== currentStatus) set.status = status;
+  if (status === "paused") set.blocker = blockerFor(event);
+  else if (status === "stopped" || status === "cancelled") {
+    const reason = labelValue(dataString(d, "reason"));
+    if (reason) set.blocker = reason;
+    else if (current.blocker) unset.push("blocker");
+  } else if (status && current.blocker) unset.push("blocker");
+
+  // Step progress: rounds accumulate whatever the order; the current step follows the newest event.
+  const obs = observationForEvent(event);
+  if (obs) {
+    const rounds = decodeStages(current.stages);
+    if (event.type === "thread.run_settled") rounds[obs.stage] = (rounds[obs.stage] ?? 0) + 1;
+    else rounds[obs.stage] = Math.max(rounds[obs.stage] ?? 0, 1);
+    const encoded = encodeStages(rounds);
+    if (encoded !== current.stages) set.stages = encoded;
+    if (isNewer) {
+      const stepName =
+        labelValue(dataString(d, "step") ?? dataString(d, "phase"), 64) ??
+        (obs.stage === "ci" ? "pr-watch" : obs.stage === "ship" ? "ship" : STAGE_LABELS[obs.stage].toLowerCase());
+      set.step = stepName;
+      set.stage = obs.stage;
+      set.stepok = obs.ok === true ? "1" : obs.ok === false ? "0" : "";
+      if (set.stepok === "") {
+        delete set.stepok;
+        if (current.stepok !== undefined) unset.push("stepok");
+      }
+    }
+  }
+
+  // Links: newer events win; older ones only fill gaps.
+  const links = extractLinks(d);
+  const fill = (key: string, value: string | undefined) => {
+    if (value && (isNewer || !current[key]) && current[key] !== value) set[key] = value;
+  };
+  fill("pr", urlLabel(links.pr));
+  fill("prnum", links.prNumber);
+  fill("preview", urlLabel(links.preview));
+  fill("sha", links.sha);
+
+  // Descriptive labels: run_started is authoritative; anything else only fills gaps.
+  const describe = (key: string, value: string | undefined) => {
+    if (value && (event.type === "workflow.run_started" || !current[key]) && current[key] !== value) set[key] = value;
+  };
+  describe("title", labelValue(dataString(d, "title"), 200));
+  describe("workflow", sanitizeChannel(dataString(d, "workflow")) ?? undefined);
+  describe("project", labelValue(dataString(d, "projectId"), 128));
+  describe("machine", labelValue(event.machine, 128));
+  describe("parentrun", labelValue(dataString(d, "parentWorkflowRunId"), 128));
+
+  for (const key of unset) delete set[key];
+  return { set, unset: [...new Set(unset)].filter((k) => current[k] !== undefined) };
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Board writes                                                                                */
+/* ------------------------------------------------------------------------------------------ */
+
+function isNotFound(error: unknown): boolean {
+  return error instanceof BoardError && (error.code === "post_not_found" || error.status === 404);
+}
+
+async function findPosted(writer: Board, key: string): Promise<MessageView | null> {
+  try {
+    return await writer.posted(key);
+  } catch (error) {
+    if (isNotFound(error)) return null;
+    throw error;
+  }
+}
+
+/** The root's labels as they are now (posted() may answer the message as it was posted). */
+async function freshLabels(writer: Board, root: MessageView): Promise<Record<string, string>> {
+  try {
+    const view = await writer.thread(root.id, { limit: 1 });
+    return { ...view.message.labels };
+  } catch {
+    return { ...root.labels };
+  }
+}
+
+function rootText(event: RelayEvent, group: Grouping, embedEvent: boolean): string {
+  const d = event.data;
+  const title =
+    dataString(d, "title") ??
+    (group.kind === "epic" ? `Workflow ${dataString(d, "workflow") ?? "run"}` : `Thread ${group.groupId.slice(0, 12)}`);
+  const meta: string[] = [];
+  if (group.kind === "epic") {
+    if (dataString(d, "workflow")) meta.push(`workflow ${code(dataString(d, "workflow")!)}`);
+    meta.push(`run ${code(group.groupId)}`);
+  } else {
+    meta.push(`thread ${code(group.groupId)}`);
+  }
+  if (dataString(d, "projectId")) meta.push(`project ${code(dataString(d, "projectId")!)}`);
+  meta.push(`via ${code(event.machine)}`);
+  const header = `### ${title.replace(/\n/g, " ")}\n\n${meta.join(" · ")}`;
+  if (embedEvent) return `${header}\n\n${eventMarkdown(event)}`;
+  return `${header}\n\n${fencedJson(ROOT_FENCE, {
+    kind: group.kind,
+    groupId: group.groupId,
+    projectId: dataString(d, "projectId") ?? null,
+    workflow: dataString(d, "workflow") ?? null,
+    createdBy: event.eventId,
+  })}`;
+}
+
+async function ingestOne(team: Board, event: RelayEvent, options: IngestOptions): Promise<IngestResult> {
+  const base = { eventId: event.eventId, type: event.type };
+  if (event.type === "relay.tick") return { ...base, status: "ignored", reason: "heartbeat" };
+
+  const group = groupingFor(event, options);
+  if (!group) return { ...base, status: "ignored", reason: "no workflowRunId or threadId to group by" };
+
+  const writer = getWriter(team);
+  const evtKey = idempotencyKey("evt", event.eventId);
+
+  const already = await findPosted(writer, evtKey);
+  if (already) {
+    return { ...base, status: "duplicate", channel: already.channel, rootKey: group.rootKey, rootId: already.re ?? already.id, messageId: already.id };
+  }
+
+  let root = await findPosted(writer, group.rootKey);
+  const startsRoot = group.kind === "epic" && event.type === "workflow.run_started";
+
+  if (!root) {
+    const patch = rootPatch({}, event, group.kind);
+    const labels: Record<string, string> = {
+      kind: group.kind,
+      ...(group.kind === "epic" ? { run: labelValue(group.groupId, 128)! } : { thread: labelValue(group.groupId, 128)! }),
+      status: "running",
+      src: labelValue(event.eventId, 128)!,
+      started: event.timestamp,
+      ...(startsRoot ? patch.set : {}),
+    };
+    root = await writer.post(group.channel, { text: rootText(event, group, startsRoot), labels, id: group.rootKey });
+    // Our post made the root only if it carries our event as its source (a concurrent delivery may have won).
+    if (startsRoot && root.labels.src === labels.src) {
+      return { ...base, status: "created", channel: root.channel, rootKey: group.rootKey, rootId: root.id, messageId: root.id };
+    }
+  } else if (startsRoot && root.labels.src === event.eventId) {
+    return { ...base, status: "duplicate", channel: root.channel, rootKey: group.rootKey, rootId: root.id, messageId: root.id };
+  }
+
+  const current = await freshLabels(writer, root);
+  const reply = await writer.reply(root.id, { text: eventMarkdown(event), id: evtKey });
+  const patch = rootPatch(current, event, group.kind);
+  if (Object.keys(patch.set).length > 0 || patch.unset.length > 0) {
+    await writer.label(root.id, {
+      ...(Object.keys(patch.set).length ? { set: patch.set } : {}),
+      ...(patch.unset.length ? { unset: patch.unset } : {}),
+    });
+  }
+  return { ...base, status: "appended", channel: root.channel, rootKey: group.rootKey, rootId: root.id, messageId: reply.id };
+}
+
+/**
+ * Ingests one envelope (or a `relay.batch` of them, in order). Never throws for a bad child
+ * event: it's reported as `invalid` and the rest still land. Board errors do throw, so the
+ * relay retries the delivery (every write is idempotent).
+ */
+export async function ingestEvent(team: Board, raw: unknown, options: IngestOptions = {}): Promise<IngestResult[]> {
+  let event: RelayEvent;
+  try {
+    event = parseRelayEvent(raw);
+  } catch (error) {
+    if (error instanceof InvalidRelayEvent) return [{ status: "invalid", reason: error.message }];
+    throw error;
+  }
+
+  if (event.type === "relay.batch") {
+    const children = Array.isArray((event.data as RelayEventData).events) ? ((event.data as RelayEventData).events as unknown[]) : [];
+    const results: IngestResult[] = [];
+    for (const child of children) {
+      if (child && typeof child === "object" && (child as { type?: unknown }).type === "relay.batch") {
+        results.push({ status: "ignored", reason: "nested relay.batch" });
+        continue;
+      }
+      results.push(...(await ingestEvent(team, child, options)));
+    }
+    return results;
+  }
+  return [await ingestOne(team, event, options)];
+}
