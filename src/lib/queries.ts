@@ -95,7 +95,7 @@ export function summarize(message: MessageView, replies: number): EpicSummary {
   const machine = l.machine ?? /via `([^`]+)`/.exec(message.text)?.[1];
   return {
     id: message.id,
-    channel: message.channel,
+    channel: l.chan || message.channel,
     kind,
     title: l.title || firstLine || (kind === "epic" ? "Workflow run" : "Thread"),
     status,

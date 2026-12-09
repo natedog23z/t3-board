@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { BoardError, type Board, type MessageView } from "@vercel/board";
 import { getWriter } from "./board";
-import { channelForProject, sanitizeChannel } from "./config";
+import { channelForProject, defaultChannel, sanitizeChannel } from "./config";
 import {
   dataString,
   InvalidRelayEvent,
@@ -235,7 +235,12 @@ function statusFromWorkflowSync(d: RelayEventData): EpicStatus | undefined {
  * `updated` holds the newest event timestamp seen, and status/step only move for events at or
  * after it. Terminal statuses (merged/completed/stopped/cancelled) are never reverted on epics.
  */
-export function rootPatch(current: Record<string, string>, event: RelayEvent, kind: "epic" | "thread"): RootPatch {
+export function rootPatch(
+  current: Record<string, string>,
+  event: RelayEvent,
+  kind: "epic" | "thread",
+  context?: { rootChannel?: string; targetChannel?: string },
+): RootPatch {
   const set: Record<string, string> = {};
   const unset: string[] = [];
   const d = event.data;
@@ -335,6 +340,20 @@ export function rootPatch(current: Record<string, string>, event: RelayEvent, ki
     set.started = startedAt;
   }
 
+  // Re-home a thread that originally landed in the default channel once a later event learns
+  // its real project/repo channel (board channels themselves are immutable after post).
+  const targetChannel = context?.targetChannel;
+  const rootChannel = context?.rootChannel;
+  if (
+    targetChannel &&
+    targetChannel !== defaultChannel() &&
+    rootChannel &&
+    targetChannel !== rootChannel &&
+    current.chan !== targetChannel
+  ) {
+    set.chan = targetChannel;
+  }
+
   // Prune legacy redundant labels so existing roots stay well under the 16-label cap.
   for (const legacy of ["prnum", "project", "machine", "src", "parentrun"]) {
     if (current[legacy] !== undefined) unset.push(legacy);
@@ -424,7 +443,7 @@ async function ingestOne(team: Board, event: RelayEvent, options: IngestOptions)
     if (rootMsg) {
       const current = await freshLabels(writer, rootMsg);
       if (event.type === "workflow.state_synced" || !current.updated) {
-        const patch = rootPatch(current, event, group.kind);
+        const patch = rootPatch(current, event, group.kind, { rootChannel: rootMsg.channel, targetChannel: group.channel });
         if (Object.keys(patch.set).length > 0 || patch.unset.length > 0) {
           await writer.label(rootId, {
             ...(Object.keys(patch.set).length ? { set: patch.set } : {}),
@@ -459,7 +478,7 @@ async function ingestOne(team: Board, event: RelayEvent, options: IngestOptions)
 
   const current = await freshLabels(writer, root);
   const reply = await writer.reply(root.id, { text: eventMarkdown(event), id: evtKey });
-  const patch = rootPatch(current, event, group.kind);
+  const patch = rootPatch(current, event, group.kind, { rootChannel: root.channel, targetChannel: group.channel });
   if (Object.keys(patch.set).length > 0 || patch.unset.length > 0) {
     await writer.label(root.id, {
       ...(Object.keys(patch.set).length ? { set: patch.set } : {}),

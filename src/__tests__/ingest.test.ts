@@ -327,5 +327,22 @@ describe("helpers", () => {
     );
     const fullRoot = await rootOf("wf-run_repo_only");
     expect(Object.keys(fullRoot.message.labels).length).toBeLessThanOrEqual(15);
+
+    // Re-homes an epic originally created in `general` once a later event supplies repo/projectId
+    await ingestEvent(team, ev("workflow.run_started", { workflowRunId: "run_rehome", workflow: "run-epic" }));
+    expect((await listEpics(team, { status: "active", channel: "general" })).epics.some((e) => e.runId === "run_rehome")).toBe(true);
+    await ingestEvent(
+      team,
+      ev("workflow.state_synced", {
+        workflowRunId: "run_rehome",
+        workflow: "run-epic",
+        title: "Rehomed Epic",
+        workflowStatus: "waiting",
+        repo: "natedog23z/crab-dodger",
+        steps: [{ name: "build", status: "running" }],
+      }),
+    );
+    expect((await listEpics(team, { status: "active", channel: "crab-dodger" })).epics.some((e) => e.runId === "run_rehome")).toBe(true);
+    expect((await listEpics(team, { status: "active", channel: "general" })).epics.some((e) => e.runId === "run_rehome")).toBe(false);
   });
 });
