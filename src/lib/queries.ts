@@ -91,6 +91,8 @@ export function summarize(message: MessageView, replies: number): EpicSummary {
   const status = normalizeStatus(l.status);
   const kind = l.kind === "thread" ? "thread" : "epic";
   const firstLine = /^###\s+(.+)$/m.exec(message.text)?.[1]?.trim();
+  const prNumber = l.prnum ?? (l.pr ? /\/pull\/(\d+)/.exec(l.pr)?.[1] : undefined);
+  const machine = l.machine ?? /via `([^`]+)`/.exec(message.text)?.[1];
   return {
     id: message.id,
     channel: message.channel,
@@ -103,14 +105,14 @@ export function summarize(message: MessageView, replies: number): EpicSummary {
     step: l.step,
     blocker: l.blocker,
     pr: l.pr,
-    prNumber: l.prnum,
+    prNumber,
     preview: l.preview,
     sha: l.sha,
-    machine: l.machine,
+    machine,
     startedAt: l.started || message.createdAt,
     updatedAt: l.updated || message.editedAt || message.createdAt,
     // The root counts as one event when it embedded the run_started.
-    events: replies + (l.src && message.text.includes("```" + EVENT_FENCE) ? 1 : 0),
+    events: replies + (message.text.includes("```" + EVENT_FENCE) ? 1 : 0),
     progress: deriveProgress(observationsFromLabels(l), status),
   };
 }

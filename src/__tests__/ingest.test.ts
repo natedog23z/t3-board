@@ -64,7 +64,6 @@ describe("ingest: workflow epics", () => {
       run: "run1",
       title: "Power-ups",
       pr: "https://github.com/a/b/pull/7",
-      prnum: "7",
       preview: "https://b.vercel.app",
       sha: "abcdef12",
       step: "pr-watch",
@@ -313,5 +312,20 @@ describe("helpers", () => {
     );
     const all = await listEpics(team, { status: "active", channel: "crab-dodger" });
     expect(all.epics.some((e) => e.title === "HUD Epic")).toBe(true);
+
+    // Stay strictly under Vercel Board's 16-label cap even with all fields set
+    await ingestEvent(
+      team,
+      ev("workflow.run_paused", {
+        workflowRunId: "run_repo_only",
+        workflow: "run-epic",
+        reason: "Needs approval",
+        prUrl: "https://github.com/natedog23z/crab-dodger/pull/99",
+        previewUrl: "https://crab-dodger-pr-99.vercel.app",
+        headSha: "1234567890abcdef1234567890abcdef12345678",
+      }),
+    );
+    const fullRoot = await rootOf("wf-run_repo_only");
+    expect(Object.keys(fullRoot.message.labels).length).toBeLessThanOrEqual(15);
   });
 });

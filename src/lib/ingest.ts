@@ -313,12 +313,13 @@ export function rootPatch(current: Record<string, string>, event: RelayEvent, ki
   }
 
   // Links: newer events win; older ones only fill gaps.
+  // Keep root labels well under Vercel Board's 16-label limit: prNumber is parsed from `pr`,
+  // and `project`/`machine`/`src`/`parentrun` live in the root markdown & t3-event blocks.
   const links = extractLinks(d);
   const fill = (key: string, value: string | undefined) => {
     if (value && (isNewer || !current[key]) && current[key] !== value) set[key] = value;
   };
   fill("pr", urlLabel(links.pr));
-  fill("prnum", links.prNumber);
   fill("preview", urlLabel(links.preview));
   fill("sha", links.sha);
 
@@ -329,12 +330,14 @@ export function rootPatch(current: Record<string, string>, event: RelayEvent, ki
   };
   describe("title", labelValue(titleFromData(d), 200));
   describe("workflow", sanitizeChannel(dataString(d, "workflow")) ?? undefined);
-  describe("project", labelValue(dataString(d, "projectId"), 128));
-  describe("machine", labelValue(event.machine, 128));
-  describe("parentrun", labelValue(dataString(d, "parentWorkflowRunId"), 128));
   const startedAt = dataString(d, "startedAt");
   if (startedAt && (!current.started || Date.parse(startedAt) < Date.parse(current.started))) {
     set.started = startedAt;
+  }
+
+  // Prune legacy redundant labels so existing roots stay well under the 16-label cap.
+  for (const legacy of ["prnum", "project", "machine", "src", "parentrun"]) {
+    if (current[legacy] !== undefined) unset.push(legacy);
   }
 
   for (const key of unset) delete set[key];
@@ -414,29 +417,43 @@ async function ingestOne(team: Board, event: RelayEvent, options: IngestOptions)
 
   const already = await findPosted(writer, evtKey);
   if (already) {
-    return { ...base, status: "duplicate", channel: already.channel, rootKey: group.rootKey, rootId: already.re ?? already.id, messageId: already.id };
+    // Self-heal root labels only for idempotent state_synced snapshots or un-patched roots
+    // (never re-increment incremental thread.run_settled round counts on normal retries).
+    const rootId = already.re ?? already.id;
+    const rootMsg = already.re ? await findPosted(writer, group.rootKey) : already;
+    if (rootMsg) {
+      const current = await freshLabels(writer, rootMsg);
+      if (event.type === "workflow.state_synced" || !current.updated) {
+        const patch = rootPatch(current, event, group.kind);
+        if (Object.keys(patch.set).length > 0 || patch.unset.length > 0) {
+          await writer.label(rootId, {
+            ...(Object.keys(patch.set).length ? { set: patch.set } : {}),
+            ...(patch.unset.length ? { unset: patch.unset } : {}),
+          });
+        }
+      }
+    }
+    return { ...base, status: "duplicate", channel: already.channel, rootKey: group.rootKey, rootId, messageId: already.id };
   }
 
   let root = await findPosted(writer, group.rootKey);
   const startsRoot = group.kind === "epic" && event.type === "workflow.run_started";
 
-  const srcId = labelValue(event.eventId, 128)!;
   if (!root) {
     const patch = rootPatch({}, event, group.kind);
     const labels: Record<string, string> = {
       kind: group.kind,
       ...(group.kind === "epic" ? { run: labelValue(group.groupId, 128)! } : { thread: labelValue(group.groupId, 128)! }),
       status: "running",
-      src: srcId,
       started: event.timestamp,
       ...(startsRoot ? patch.set : {}),
     };
     root = await writer.post(group.channel, { text: rootText(event, group, startsRoot), labels, id: group.rootKey });
-    // Our post made the root only if it carries our event as its source (a concurrent delivery may have won).
-    if (startsRoot && root.labels.src === srcId) {
+    // Our post made the root only if its text embeds our eventId (a concurrent delivery may have won).
+    if (startsRoot && root.text.includes(`"eventId": ${JSON.stringify(event.eventId)}`)) {
       return { ...base, status: "created", channel: root.channel, rootKey: group.rootKey, rootId: root.id, messageId: root.id };
     }
-  } else if (startsRoot && root.labels.src === srcId) {
+  } else if (startsRoot && root.text.includes(`"eventId": ${JSON.stringify(event.eventId)}`)) {
     return { ...base, status: "duplicate", channel: root.channel, rootKey: group.rootKey, rootId: root.id, messageId: root.id };
   }
 
