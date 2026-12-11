@@ -7,7 +7,7 @@ import { getEpicDetail, listEpics, parseFence } from "@/lib/queries";
 import { parseRelayEvent } from "@/lib/relay-types";
 import { seed } from "@/lib/seed";
 
-const PROJECT = "a5c06baf-2ec9-4e09-9876-6ed02269b794";
+const PROJECT = "00000000-0000-4000-8000-000000000001";
 let team: Board;
 let n = 0;
 const t0 = Date.parse("2026-12-01T10:00:00Z");
@@ -32,7 +32,7 @@ async function rootOf(key: string) {
 beforeEach(() => {
   team = board({ backend: local({ memory: true }) });
   n = 0;
-  process.env.T3_BOARD_PROJECT_MAP = JSON.stringify({ [PROJECT]: "Crab Dodger", other: "up" });
+  process.env.T3_BOARD_PROJECT_MAP = JSON.stringify({ [PROJECT]: "My App", other: "my-api" });
   delete process.env.T3_BOARD_DEFAULT_CHANNEL;
 });
 
@@ -44,7 +44,7 @@ describe("ingest: workflow epics", () => {
   it("groups a whole lifecycle under one wf-<runId> root and tracks labels", async () => {
     const wf = { projectId: PROJECT, workflowRunId: "run1", workflow: "ship-feature" };
     const [started] = await ingestEvent(team, ev("workflow.run_started", { ...wf, title: "Power-ups" }));
-    expect(started).toMatchObject({ status: "created", channel: "crab-dodger", rootKey: "wf-run1" });
+    expect(started).toMatchObject({ status: "created", channel: "my-app", rootKey: "wf-run1" });
 
     for (const step of ["plan-v1", "plan-review", "build"]) {
       await ingestEvent(team, ev("thread.run_settled", { ...wf, step, outcome: "completed" }));
@@ -55,7 +55,7 @@ describe("ingest: workflow epics", () => {
     await ingestEvent(team, ev("pr.watch_wake", { ...wf, previewUrl: "https://b.vercel.app", prUrl: "https://github.com/a/b/pull/7" }));
 
     let view = await rootOf("wf-run1");
-    expect(view.message.channel).toBe("crab-dodger");
+    expect(view.message.channel).toBe("my-app");
     expect(view.replies).toHaveLength(7);
     expect(view.message.labels).toMatchObject({
       kind: "epic",
@@ -143,7 +143,7 @@ describe("ingest: workflow epics", () => {
 describe("ingest: channels, threads, batches", () => {
   it("maps projectId → channel and falls back to the default", async () => {
     const [mapped] = await ingestEvent(team, ev("thread.run_settled", { projectId: "other", threadId: "t1", outcome: "completed" }));
-    expect(mapped!.channel).toBe("up");
+    expect(mapped!.channel).toBe("my-api");
     const [fallback] = await ingestEvent(team, ev("thread.run_settled", { projectId: "unknown", threadId: "t2", outcome: "completed" }));
     expect(fallback!.channel).toBe("general");
     process.env.T3_BOARD_DEFAULT_CHANNEL = "Misc Stuff";
@@ -202,27 +202,27 @@ describe("queries + seed", () => {
 
     const active = await listEpics(team, { status: "active" });
     expect(active.epics.map((e) => [e.channel, e.status]).sort()).toEqual([
-      ["crab-dodger", "running"],
-      ["up", "paused"],
+      ["my-api", "paused"],
+      ["my-app", "running"],
     ]);
     const shipped = await listEpics(team, { status: "shipped" });
     expect(shipped.epics.map((e) => [e.channel, e.status]).sort()).toEqual([
-      ["crab-dodger", "completed"],
-      ["prospect", "merged"],
+      ["my-app", "completed"],
+      ["my-worker", "merged"],
     ]);
-    expect(active.channels.map((c) => c.path).sort()).toEqual(["crab-dodger", "prospect", "up"]);
+    expect(active.channels.map((c) => c.path).sort()).toEqual(["my-api", "my-app", "my-worker"]);
 
-    const crab = active.epics.find((e) => e.channel === "crab-dodger")!;
+    const crab = active.epics.find((e) => e.channel === "my-app")!;
     expect(crab.progress.map((s) => s.state)).toEqual(["completed", "completed", "completed", "active", "pending", "pending"]);
     expect(crab.progress.find((s) => s.stage === "build")!.rounds).toBe(2);
     expect(crab.preview).toMatch(/^https:/);
 
-    const up = active.epics.find((e) => e.channel === "up")!;
+    const up = active.epics.find((e) => e.channel === "my-api")!;
     expect(up.blocker).toMatch(/STRIPE_WEBHOOK_SECRET/);
     expect(up.pr).toMatch(/pull\/118$/);
     expect(up.progress.find((s) => s.stage === "ci")!.state).toBe("blocked");
 
-    const prospect = shipped.epics.find((e) => e.channel === "prospect")!;
+    const prospect = shipped.epics.find((e) => e.channel === "my-worker")!;
     expect(prospect.progress.every((s) => s.state === "completed")).toBe(true);
     expect(prospect.sha).toBe("e1f20b7c9d44a3c1");
 
@@ -230,7 +230,7 @@ describe("queries + seed", () => {
     expect(detail!.timeline).toHaveLength(7);
     expect(detail!.timeline.at(-1)).toMatchObject({ type: "workflow.run_ended", mergeSha: "e1f20b7c9d44a3c1" });
 
-    const onlyUp = await listEpics(team, { status: "all", channel: "up" });
+    const onlyUp = await listEpics(team, { status: "all", channel: "my-api" });
     expect(onlyUp.epics).toHaveLength(1);
   });
 });
@@ -261,7 +261,7 @@ describe("helpers", () => {
         workflow: "run-epic",
         runTitle: "[epic-crab-lb-backend] Global API",
         workflowStatus: "waiting",
-        repo: "natedog23z/crab-dodger",
+        repo: "acme/my-app",
         steps: [
           { name: "plan-v1", status: "completed" },
           { name: "plan-review", status: "completed" },
@@ -270,7 +270,7 @@ describe("helpers", () => {
           { name: "fix-r1", status: "completed" },
           { name: "qa-r2", status: "running" },
         ],
-        prUrl: "https://github.com/natedog23z/crab-dodger/pull/22",
+        prUrl: "https://github.com/acme/my-app/pull/22",
       }),
     );
     const list = await listEpics(team, { status: "active" });
@@ -306,11 +306,11 @@ describe("helpers", () => {
         workflow: "run-epic",
         title: "HUD Epic",
         workflowStatus: "waiting",
-        repo: "natedog23z/crab-dodger",
+        repo: "acme/my-app",
         steps: [{ name: "plan-v1", status: "running" }],
       }),
     );
-    const all = await listEpics(team, { status: "active", channel: "crab-dodger" });
+    const all = await listEpics(team, { status: "active", channel: "my-app" });
     expect(all.epics.some((e) => e.title === "HUD Epic")).toBe(true);
 
     // Stay strictly under Vercel Board's 16-label cap even with all fields set
@@ -320,8 +320,8 @@ describe("helpers", () => {
         workflowRunId: "run_repo_only",
         workflow: "run-epic",
         reason: "Needs approval",
-        prUrl: "https://github.com/natedog23z/crab-dodger/pull/99",
-        previewUrl: "https://crab-dodger-pr-99.vercel.app",
+        prUrl: "https://github.com/acme/my-app/pull/99",
+        previewUrl: "https://my-app-pr-99.vercel.app",
         headSha: "1234567890abcdef1234567890abcdef12345678",
       }),
     );
@@ -338,7 +338,7 @@ describe("helpers", () => {
         workflow: "run-epic",
         title: "Rehomed Epic",
         workflowStatus: "waiting",
-        repo: "natedog23z/crab-dodger",
+        repo: "acme/my-app",
         model: "claude-opus-5-5",
         where: "boat.dev",
         whereKind: "cloud",
@@ -349,7 +349,7 @@ describe("helpers", () => {
         ],
       }),
     );
-    const rehomedList = await listEpics(team, { status: "active", channel: "crab-dodger" });
+    const rehomedList = await listEpics(team, { status: "active", channel: "my-app" });
     const rehomed = rehomedList.epics.find((e) => e.runId === "run_rehome")!;
     expect(rehomed).toMatchObject({ model: "claude-opus-5-5", where: "boat.dev", whereKind: "cloud" });
     expect((await listEpics(team, { status: "active", channel: "general" })).epics.some((e) => e.runId === "run_rehome")).toBe(false);
