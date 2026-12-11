@@ -49,7 +49,7 @@ vercel env add T3_BOARD_PASSCODE production          # optional, but recommended
 vercel env add BOARD_NAME production                 # optional: a named board instead of the team default
 ```
 
-To find your project IDs, run `t3 project list --json` and copy each project's `id`.
+To find your project IDs, call the `t3_project_list` MCP tool (in any T3 Code thread, or from Claude through your T3 Connect connector) and copy each project's `id`.
 
 Keep the secret you generated. `t3-relay` needs the same value in step 4.
 
