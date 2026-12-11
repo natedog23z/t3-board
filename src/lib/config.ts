@@ -8,7 +8,7 @@ export const CHANNEL_PATH_RE = /^[a-z0-9][a-z0-9_-]*(?:\/[a-z0-9][a-z0-9_-]*)*$/
 
 /**
  * Turns any string into a valid ChannelPath, or null when nothing usable is left.
- * `"Crab Dodger!"` → `"crab-dodger"`, `"Team/Web App"` → `"team/web-app"`.
+ * `"My App!"` → `"my-app"`, `"Team/Web App"` → `"team/web-app"`.
  */
 export function sanitizeChannel(input: unknown): string | null {
   if (typeof input !== "string") return null;

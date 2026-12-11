@@ -3,11 +3,11 @@ import { channelForProject, projectMap } from "./config";
 import { ingestEvent, type IngestResult } from "./ingest";
 import type { OutboundRelayEvent } from "./relay-types";
 
-/** Nathan's real project IDs; the seed maps them to these channels when the env map doesn't. */
+/** Placeholder project IDs for the demo seed; it maps them to these channels when the env map doesn't. */
 export const SEED_PROJECTS = {
-  "crab-dodger": "a5c06baf-2ec9-4e09-9876-6ed02269b794",
-  up: "a931b715-234b-41e1-a1c7-e2aaad8878b6",
-  prospect: "5d8c7e67-6451-4d3e-8ba4-363bd7513312",
+  "my-app": "00000000-0000-4000-8000-000000000001",
+  "my-api": "00000000-0000-4000-8000-000000000002",
+  "my-worker": "00000000-0000-4000-8000-000000000003",
 } as const;
 
 type SeedChannel = keyof typeof SEED_PROJECTS;
@@ -27,7 +27,7 @@ interface Step {
 function epicEvents(key: string, channel: SeedChannel, runId: string, base: Record<string, unknown>, steps: Step[], now: number): OutboundRelayEvent[] {
   return steps.map((step, i) => ({
     source: "t3-relay",
-    machine: "nathans-mac-studio",
+    machine: "demo-mac",
     eventId: `seed-${key}-${String(i + 1).padStart(2, "0")}`,
     type: step.type,
     timestamp: new Date(now - step.minutesAgo * 60_000).toISOString(),
@@ -43,8 +43,8 @@ const settled = (minutesAgo: number, step: string, outcome: string, summary: str
 
 /** Realistic sample epics: one running in a QA/fix loop, one blocked, one merged, plus a standalone thread. */
 export function seedEvents(now = Date.now()): OutboundRelayEvent[] {
-  const crabPr = "https://github.com/natedog23z/crab-dodger/pull/42";
-  const crab = epicEvents("crab", "crab-dodger", "wfr_crab_powerups_7f3a", { workflow: "ship-feature" }, [
+  const crabPr = "https://github.com/acme/my-app/pull/42";
+  const crab = epicEvents("app", "my-app", "wfr_app_powerups_7f3a", { workflow: "ship-feature" }, [
     { type: "workflow.run_started", minutesAgo: 96, data: { title: "Power-up spawns + combo multiplier", summary: "Add timed power-ups (shield, magnet, slow-mo) and a combo multiplier that decays on hit." } },
     settled(88, "plan-v1", "completed", "Plan: PowerUpSpawner with weighted table, ComboMeter in HUD, persist best combo to localStorage."),
     settled(80, "plan-review", "completed", "Approved with notes: cap simultaneous power-ups at 2; keep slow-mo under 3s."),
@@ -60,12 +60,12 @@ export function seedEvents(now = Date.now()): OutboundRelayEvent[] {
       prUrl: crabPr,
       prNumber: 42,
       headSha: "b71d04c9e2f8",
-      previewUrl: "https://crab-dodger-git-powerups-natedog23z.vercel.app",
+      previewUrl: "https://my-app-git-powerups-acme.vercel.app",
     }),
   ], now);
 
-  const upPr = "https://github.com/natedog23z/up/pull/118";
-  const up = epicEvents("up", "up", "wfr_up_billing_2c91", { workflow: "ship-feature" }, [
+  const upPr = "https://github.com/acme/my-api/pull/118";
+  const up = epicEvents("api", "my-api", "wfr_api_billing_2c91", { workflow: "ship-feature" }, [
     { type: "workflow.run_started", minutesAgo: 230, data: { title: "Stripe billing portal + plan upgrades" } },
     settled(214, "plan-v1", "completed", "Plan: Stripe customer portal session route, upgrade/downgrade proration, webhook sync."),
     settled(203, "plan-review", "completed", "Approved."),
@@ -78,7 +78,7 @@ export function seedEvents(now = Date.now()): OutboundRelayEvent[] {
     {
       type: "pr.watch_wake",
       minutesAgo: 118,
-      data: { prUrl: upPr, prNumber: 118, headSha: "9a0e33f1c5b2", previewUrl: "https://up-git-billing-portal-natedog23z.vercel.app", outcome: "failed", summary: "CI: 1 failing check (webhook signature e2e)." },
+      data: { prUrl: upPr, prNumber: 118, headSha: "9a0e33f1c5b2", previewUrl: "https://my-api-git-billing-portal-acme.vercel.app", outcome: "failed", summary: "CI: 1 failing check (webhook signature e2e)." },
     },
     {
       type: "workflow.needs_input",
@@ -88,13 +88,13 @@ export function seedEvents(now = Date.now()): OutboundRelayEvent[] {
         reason: "Needs STRIPE_WEBHOOK_SECRET in the Vercel preview environment before the webhook e2e check can pass.",
         prUrl: upPr,
         prNumber: 118,
-        previewUrl: "https://up-git-billing-portal-natedog23z.vercel.app",
+        previewUrl: "https://my-api-git-billing-portal-acme.vercel.app",
       },
     },
   ], now);
 
-  const prospectPr = "https://github.com/natedog23z/prospect/pull/77";
-  const prospect = epicEvents("prospect", "prospect", "wfr_prospect_enrich_5e10", { workflow: "ship-feature" }, [
+  const prospectPr = "https://github.com/acme/my-worker/pull/77";
+  const prospect = epicEvents("worker", "my-worker", "wfr_worker_enrich_5e10", { workflow: "ship-feature" }, [
     { type: "workflow.run_started", minutesAgo: 26 * 60, data: { title: "Lead enrichment pipeline v2" } },
     settled(25.5 * 60, "plan-v1", "completed", "Plan: batch enrichment queue, provider fallbacks, dedupe by domain."),
     settled(25 * 60, "plan-review", "completed", "Approved."),
@@ -103,7 +103,7 @@ export function seedEvents(now = Date.now()): OutboundRelayEvent[] {
     {
       type: "pr.watch_wake",
       minutesAgo: 21 * 60,
-      data: { prUrl: prospectPr, prNumber: 77, headSha: "c4e8a1d90b37", previewUrl: "https://prospect-git-enrich-v2-natedog23z.vercel.app", outcome: "passed", summary: "All checks green; preview ready." },
+      data: { prUrl: prospectPr, prNumber: 77, headSha: "c4e8a1d90b37", previewUrl: "https://my-worker-git-enrich-v2-acme.vercel.app", outcome: "passed", summary: "All checks green; preview ready." },
     },
     {
       type: "workflow.run_ended",
@@ -115,14 +115,14 @@ export function seedEvents(now = Date.now()): OutboundRelayEvent[] {
   const hitbox: OutboundRelayEvent[] = [
     {
       source: "t3-relay",
-      machine: "nathans-mac-studio",
-      eventId: "seed-crab-thread-01",
+      machine: "demo-mac",
+      eventId: "seed-app-thread-01",
       type: "thread.run_settled",
       timestamp: new Date(now - 300 * 60_000).toISOString(),
       data: {
-        projectId: SEED_PROJECTS["crab-dodger"],
+        projectId: SEED_PROJECTS["my-app"],
         threadId: "thr_hitbox_fix_91aa",
-        title: "Tighten crab hitbox on small screens",
+        title: "Tighten player hitbox on small screens",
         outcome: "completed",
         summary: "Scaled hitbox with devicePixelRatio; verified at 390×844.",
       },

@@ -20,7 +20,7 @@ To send a signed test event by hand:
 
 ```sh
 SECRET=your-secret
-BODY='{"source":"t3-relay","machine":"mac","eventId":"test-1","type":"workflow.run_started","timestamp":"2026-12-09T18:00:00Z","data":{"projectId":"a931b715-234b-41e1-a1c7-e2aaad8878b6","workflowRunId":"wfr_test","workflow":"ship-feature","title":"Smoke test"}}'
+BODY='{"source":"t3-relay","machine":"mac","eventId":"test-1","type":"workflow.run_started","timestamp":"2026-12-09T18:00:00Z","data":{"projectId":"<T3_PROJECT_ID_A>","workflowRunId":"wfr_test","workflow":"ship-feature","title":"Smoke test"}}'
 SIG="sha256=$(printf '%s' "$BODY" | openssl dgst -sha256 -hmac "$SECRET" -hex | sed 's/^.* //')"
 curl -X POST http://localhost:3000/api/t3-relay \
   -H 'content-type: application/json' \
@@ -42,12 +42,14 @@ Set the environment variables for **Production**, plus Preview if you use it:
 ```sh
 openssl rand -hex 32 | tee /dev/tty | vercel env add T3_RELAY_WEBHOOK_SECRET production
 vercel env add T3_BOARD_PROJECT_MAP production
-# paste:
-# {"a5c06baf-2ec9-4e09-9876-6ed02269b794":"crab-dodger","a931b715-234b-41e1-a1c7-e2aaad8878b6":"up","5d8c7e67-6451-4d3e-8ba4-363bd7513312":"prospect"}
+# paste, with your own project IDs and channel names:
+# {"<T3_PROJECT_ID_A>":"my-app","<T3_PROJECT_ID_B>":"my-api"}
 vercel env add T3_BOARD_DEFAULT_CHANNEL production   # optional, defaults to "general"
 vercel env add T3_BOARD_PASSCODE production          # optional, but recommended for a public URL
 vercel env add BOARD_NAME production                 # optional: a named board instead of the team default
 ```
+
+To find your project IDs, run `t3 project list --json` and copy each project's `id`.
 
 Keep the secret you generated. `t3-relay` needs the same value in step 4.
 
@@ -103,7 +105,7 @@ Then add a target in `~/.config/t3-relay/routes.json` and route your projects to
 targets they already have. Either use the helper:
 
 ```sh
-cd ~/t3-relay && ./scripts/add-target.sh board https://<your-domain>/api/t3-relay t3-relay-board
+cd ~/t3-workflow/repos/t3-relay && ./scripts/add-target.sh --enrich board https://<your-domain>/api/t3-relay t3-relay-board
 ```
 
 or edit the file by hand:
@@ -111,16 +113,20 @@ or edit the file by hand:
 ```json
 {
   "targets": [
-    { "name": "board", "url": "https://<your-domain>/api/t3-relay", "keychainService": "t3-relay-board" }
+    { "name": "board", "url": "https://<your-domain>/api/t3-relay", "keychainService": "t3-relay-board", "enrich": true }
   ],
   "routes": {
-    "a5c06baf-2ec9-4e09-9876-6ed02269b794": ["jake", "crab-dodger", "board"],
-    "a931b715-234b-41e1-a1c7-e2aaad8878b6": ["up", "board"],
-    "5d8c7e67-6451-4d3e-8ba4-363bd7513312": ["jake", "prospect", "board"]
+    "<T3_PROJECT_ID_A>": ["chief", "claude-my-app", "board"],
+    "<T3_PROJECT_ID_B>": ["chief", "board"]
   },
-  "default": ["jake", "board"]
+  "default": ["chief", "board"]
 }
 ```
+
+`"enrich": true` turns on live workflow step sync every 5 seconds, per-step model badges, and
+local/Boat runtime badges on the board. If your `add-target.sh` has no `--enrich` flag, add
+`"enrich": true` to the target by hand. The secret stays in the Keychain: `routes.json` holds only
+the `keychainService` name, never the secret itself.
 
 Keep the existing targets in `"targets"`. Only append `"board"` to each route. Then restart the
 relay:

@@ -6,7 +6,7 @@ Mobile-first, installable PWA dashboard for real-time read-only visibility into 
 
 ## 1. Verified Platform Contracts (No Guessing)
 
-### 1.1 `t3-relay` Webhook Contract (verified in `/Users/natef/t3-relay/src/webhook.ts`)
+### 1.1 `t3-relay` Webhook Contract (verified in `t3-relay/src/webhook.ts`)
 - **Method & Path:** `POST /api/t3-relay`
 - **Headers sent by `WebhookForwarder.forward()`:**
   - `content-type: application/json`
@@ -97,7 +97,7 @@ t3-board/
     │   ├── steps.ts               # 6-stage step progress derivation (Plan -> Review -> Build -> QA -> CI -> Ship) + link/SHA extraction
     │   ├── queries.ts             # Cross-channel epic listing + single-epic detail hydration from @vercel/board
     │   ├── auth.ts                # Web Crypto HMAC signed session cookie (Edge + Node compatible)
-    │   └── seed.ts                # Realistic Crab Dodger / UP / Prospect sample epic generator (uses ingest pipeline)
+    │   └── seed.ts                # Realistic my-app / my-api / my-worker sample epic generator (uses ingest pipeline)
     ├── app/
     │   ├── layout.tsx             # Dark theme, safe-area viewport-fit=cover, appleWebApp metadata
     │   ├── globals.css            # Tailwind v4 + safe-area utilities + subtle animations
@@ -137,7 +137,7 @@ t3-board/
 ### 3.1 Event-to-Thread Model (`src/lib/ingest.ts`)
 - **Project Map (`T3_BOARD_PROJECT_MAP`):**
   - JSON mapping `projectId -> channelName`, e.g.:
-    `{"a5c06baf-2ec9-4e09-9876-6ed02269b794":"crab-dodger","a931b715-234b-41e1-a1c7-e2aaad8878b6":"up","5d8c7e67-6451-4d3e-8ba4-363bd7513312":"prospect"}`
+    `{"<T3_PROJECT_ID_A>":"my-app","<T3_PROJECT_ID_B>":"my-api"}`
   - Unknown or missing `projectId` falls back to `T3_BOARD_DEFAULT_CHANNEL` (default `"general"`).
 - **Workflow Epics (`data.workflowRunId` present):**
   1. Look up existing root via `writer.posted("wf-" + workflowRunId)`.
