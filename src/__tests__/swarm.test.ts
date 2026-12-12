@@ -740,3 +740,28 @@ describe("F10: SWARM outcomes", () => {
     expect(replayLabels.stages).toContain("qa:1");
   });
 });
+
+describe("SWARM v2 completion", () => {
+  const progress = { ...wave, goalStage: 2, goalStages: 2, criteriaPassed: 0, criteriaTotal: 3 };
+  it("holds a generic end until an authoritative sync confirms the criteria", async () => {
+    await ingestEvent(team, ev("workflow.state_synced", { ...progress, workflowStatus: "running" }));
+    await ingestEvent(team, ev("workflow.run_ended", { ...wave, outcome: "completed" }));
+    expect((await listEpics(team, { status: "shipped" })).epics).toHaveLength(0);
+    await ingestEvent(team, ev("workflow.state_synced", { ...progress, workflowStatus: "completed",
+      outcome: "landed", goalVerified: true, criteriaPassed: 3, publishedSha: PUBLISHED }));
+    const [item] = (await listEpics(team, { status: "shipped" })).epics;
+    expect(item).toMatchObject({ status: "merged", goalProgress: "Stage 2/2 · 3/3 criteria verified" });
+  });
+
+  it("corrects an early green result when final evidence is incomplete", async () => {
+    await ingestEvent(team, ev("workflow.run_ended", { ...wave, outcome: "landed" }));
+    await ingestEvent(team, ev("workflow.state_synced", { ...progress, workflowStatus: "completed", outcome: "landed", goalVerified: false }));
+    expect((await rootOf(`wf-${RUN}`)).message.labels.status).toBe("stopped");
+    expect((await listEpics(team, { status: "shipped" })).epics).toHaveLength(0);
+  });
+
+  it("uses the wave title before workflow metadata arrives", () => {
+    expect(detectPipeline({ title: wave.title })).toBe("swarm");
+    expect(detectPipeline({ title: wave.title, workflow: "run-epic" })).toBe("epic");
+  });
+});

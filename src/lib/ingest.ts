@@ -165,6 +165,7 @@ function titleFromData(d: RelayEventData): string | undefined {
 function pipelineOf(d: RelayEventData, current: Record<string, string> = {}, steps?: readonly { name?: unknown }[] | null): Pipeline {
   return detectPipeline({
     workflow: dataString(d, "workflow") ?? current.workflow,
+    title: titleFromData(d) ?? current.title,
     steps: steps ?? (Array.isArray(d.steps) ? (d.steps as { name?: unknown }[]) : null),
     step: dataString(d, "step") ?? dataString(d, "phase"),
     stages: current.stages,
@@ -229,6 +230,7 @@ const ESSENTIAL_KEYS = [
   "phase",
   "outcome",
   "workflowStatus",
+  "goalStage", "goalStages", "criteriaTotal", "criteriaPassed", "goalVerified",
   "status",
   "merged",
   "headSha",
@@ -552,7 +554,7 @@ function upgradesCompleted(currentStatus: EpicStatus | undefined, next: EpicStat
  * How one event changes a root's labels, given the labels it has now. Out-of-order safe:
  * `updated` holds the newest event timestamp seen, and status/step only move for events at or
  * after it. Terminal statuses (merged/completed/partial/stopped/cancelled) are never reverted on
- * epics; only the generic `completed` may be refined to `merged` or `partial`.
+ * epics except for authoritative v2 verification or refinement of generic completion.
  *
  * Always computed from the complete incoming event (before its stored markdown is compacted).
  * `replay`: the event's reply already landed on an earlier delivery, so this only repairs
@@ -596,11 +598,27 @@ export function rootPatch(
     else if (event.type !== "relay.gap") status = "running";
   }
 
+  // A bare end event can race the enriched snapshot. Never ship a known v2 run
+  // until Relay confirms the exact candidate and its acceptance evidence.
+  const terminalEvent = kind === "epic" && (event.type === "workflow.run_ended" ||
+    (event.type === "workflow.state_synced" && d.workflowStatus === "completed"));
+  const progress = [d.goalStage, d.goalStages, d.criteriaPassed, d.criteriaTotal];
+  if (kind === "epic" && progress.every((n) => typeof n === "number" && Number.isSafeInteger(n) && n >= 0) &&
+      (isNewer || !current.goal) && (!isTerminal(currentStatus) || terminalEvent)) {
+    set.goal = `Stage ${d.goalStage}/${d.goalStages} · ${d.criteriaPassed}/${d.criteriaTotal} criteria verified`;
+  }
+  const pending = "Awaiting verified completion";
+  if (terminalEvent && (current.goal || set.goal || typeof d.goalVerified === "boolean")) {
+    if (d.goalVerified === false && currentStatus !== "cancelled") status = "stopped";
+    else if (d.goalVerified === true && d.outcome === "landed" &&
+      (!isTerminal(currentStatus) || currentStatus === "completed" || current.blocker === pending)) status = "merged";
+    else if (d.goalVerified !== true && (status === "completed" || status === "merged")) status = "paused";
+  }
   if (status && status !== currentStatus) set.status = status;
-  if (status === "paused") set.blocker = blockerFor(event);
+  if (status === "paused") set.blocker = terminalEvent ? pending : blockerFor(event);
   else if (status === "partial") set.blocker = partialBlocker(event);
   else if (status === "stopped" || status === "cancelled") {
-    const reason = labelValue(dataString(d, "reason"));
+    const reason = d.goalVerified === false ? pending : labelValue(dataString(d, "reason"));
     if (reason) set.blocker = reason;
     else if (current.blocker) unset.push("blocker");
   } else if (status && current.blocker) unset.push("blocker");
@@ -703,6 +721,10 @@ export function rootPatch(
     if (current[legacy] !== undefined) unset.push(legacy);
   }
 
+  // Drop optional progress first on unusually full roots.
+  const keys = new Set([...Object.keys(current), ...Object.keys(set)]);
+  for (const key of unset) keys.delete(key);
+  if (keys.size > 15 && keys.has("goal")) unset.push("goal");
   for (const key of unset) delete set[key];
   // No-op writes (e.g. a replayed delivery re-deriving the same blocker) are dropped.
   for (const [key, value] of Object.entries(set)) if (current[key] === value) delete set[key];

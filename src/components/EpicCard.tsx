@@ -62,6 +62,9 @@ export function EpicCard({ epic, now, onOpen, selected }: { epic: EpicSummary; n
         )}
       </div>
 
+      {epic.goalProgress && (
+        <p className="mt-2 text-[12px] tabular-nums text-ink-300">{epic.goalProgress}</p>
+      )}
       {epic.kind === "epic" && (
         <div className="pointer-events-none relative mt-3.5">
           <StepProgressBar progress={epic.progress} />

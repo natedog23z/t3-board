@@ -109,6 +109,7 @@ export function isSwarmStep(step: string | undefined | null): boolean {
  * SWARM-only steps or stages infer swarm.
  */
 export function detectPipeline(hints: {
+  title?: string | null;
   workflow?: string | null;
   steps?: readonly { name?: unknown }[] | null;
   step?: string | null;
@@ -119,6 +120,7 @@ export function detectPipeline(hints: {
   if (wf) {
     return wf === "run-swarm" || wf.startsWith("run-swarm") || wf.includes("swarm") ? "swarm" : "epic";
   }
+  if (/^\[wave-[^\]]+\]/i.test(hints.title ?? "")) return "swarm";
   if (hints.step && isSwarmStep(hints.step)) return "swarm";
   if (hints.steps?.some((s) => typeof s?.name === "string" && isSwarmStep(s.name))) return "swarm";
   const labelStages = `${hints.stages ?? ""},${hints.stage ?? ""}`;
@@ -421,7 +423,7 @@ export function observationsFromLabels(
 
 /** The pipeline a root's labels describe (workflow name, then SWARM-only stages/steps). */
 export function pipelineFromLabels(labels: Record<string, string | undefined>): Pipeline {
-  return detectPipeline({ workflow: labels.workflow, step: labels.step, stages: labels.stages, stage: labels.stage });
+  return detectPipeline({ title: labels.title, workflow: labels.workflow, step: labels.step, stages: labels.stages, stage: labels.stage });
 }
 
 /** Encodes model + where + whereKind into one compact root label to stay under the 16-label cap. */
