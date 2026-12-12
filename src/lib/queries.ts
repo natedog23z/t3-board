@@ -1,20 +1,25 @@
 import type { Board, ChannelView, MessageView, ThreadSummaryView } from "@vercel/board";
-import { EVENT_FENCE, ROOT_FENCE, eventTitle } from "./ingest";
+import { EVENT_FENCE, ROOT_FENCE, eventTitle, parseFence } from "./ingest";
 import {
-  ACTIVE_STATUSES,
-  SHIPPED_STATUSES,
   decodeExec,
   deriveProgress,
+  detectPipeline,
   extractLinks,
+  inActiveView,
+  inShippedView,
   normalizeStatus,
   observationForEvent,
   observationsFromLabels,
   outcomeOk,
+  pipelineFromLabels,
   stageForStep,
   type EpicStatus,
+  type Pipeline,
   type RuntimeKind,
   type StageProgress,
 } from "./steps";
+
+export { parseFence };
 
 export type StatusFilter = "active" | "shipped" | "all";
 
@@ -24,6 +29,8 @@ export interface EpicSummary {
   kind: "epic" | "thread";
   title: string;
   status: EpicStatus;
+  /** Which stage pipeline `progress` follows (run-epic's six stages or a SWARM wave's five). */
+  pipeline: Pipeline;
   workflow?: string;
   runId?: string;
   threadId?: string;
@@ -72,6 +79,8 @@ export interface TimelineEntry {
   preview?: string;
   sha?: string;
   mergeSha?: string;
+  publishedSha?: string;
+  compare?: string;
   machine?: string;
   model?: string;
   where?: string;
@@ -84,21 +93,13 @@ export interface TimelineEntry {
 export interface EpicDetail extends EpicSummary {
   timeline: TimelineEntry[];
   steps?: StepRecord[];
+  /** How many meaningful steps the stored snapshot pruned to fit the board's message cap. */
+  stepsPruned?: number;
   sandboxId?: string;
-}
-
-const FENCE_RE = (fence: string) => new RegExp("```" + fence + "\\n([\\s\\S]*?)\\n```");
-
-/** The structured block a message carries, or null. */
-export function parseFence(text: string, fence: string = EVENT_FENCE): Record<string, unknown> | null {
-  const match = FENCE_RE(fence).exec(text);
-  if (!match) return null;
-  try {
-    const value: unknown = JSON.parse(match[1]!);
-    return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
-  } catch {
-    return null;
-  }
+  /** SWARM: compare URL of the published wave. */
+  compare?: string;
+  /** SWARM: SHA published on trunk. */
+  publishedSha?: string;
 }
 
 function stripFences(text: string): string {
@@ -125,12 +126,14 @@ export function summarize(message: MessageView, replies: number): EpicSummary {
   const prNumber = l.prnum ?? (l.pr ? /\/pull\/(\d+)/.exec(l.pr)?.[1] : undefined);
   const machine = l.machine ?? /via `([^`]+)`/.exec(message.text)?.[1];
   const exec = decodeExec(l.exec);
+  const pipeline = pipelineFromLabels(l);
   return {
     id: message.id,
     channel: l.chan || message.channel,
     kind,
     title: l.title || firstLine || (kind === "epic" ? "Workflow run" : "Thread"),
     status,
+    pipeline,
     workflow: l.workflow,
     runId: l.run,
     threadId: l.thread,
@@ -148,13 +151,13 @@ export function summarize(message: MessageView, replies: number): EpicSummary {
     updatedAt: l.updated || message.editedAt || message.createdAt,
     // The root counts as one event when it embedded the run_started.
     events: replies + (message.text.includes("```" + EVENT_FENCE) ? 1 : 0),
-    progress: deriveProgress(observationsFromLabels(l), status),
+    progress: deriveProgress(observationsFromLabels(l, pipeline), status, pipeline),
   };
 }
 
 export function matchesStatus(status: EpicStatus, filter: StatusFilter): boolean {
-  if (filter === "active") return ACTIVE_STATUSES.includes(status);
-  if (filter === "shipped") return SHIPPED_STATUSES.includes(status);
+  if (filter === "active") return inActiveView(status);
+  if (filter === "shipped") return inShippedView(status);
   return true;
 }
 
@@ -202,7 +205,7 @@ export async function listEpics(
   for (const epic of epics) {
     const entry = counts.get(epic.channel) ?? { count: 0, active: 0 };
     entry.count += 1;
-    if (ACTIVE_STATUSES.includes(epic.status)) entry.active += 1;
+    if (inActiveView(epic.status)) entry.active += 1;
     counts.set(epic.channel, entry);
   }
 
@@ -231,7 +234,7 @@ export function timelineEntry(message: MessageView): TimelineEntry | null {
   const data = (block.data && typeof block.data === "object" ? block.data : {}) as Record<string, unknown>;
   const links = extractLinks(data);
   const outcome = str(data.outcome);
-  const obs = observationForEvent({ type, data });
+  const obs = observationForEvent({ type, data }, detectPipeline({ workflow: str(data.workflow), step: str(data.step) ?? str(data.phase) }));
   const rawKind = str(data.whereKind);
   const whereKind: RuntimeKind | undefined =
     rawKind === "cloud" || rawKind === "remote" || rawKind === "local" ? rawKind : undefined;
@@ -251,6 +254,8 @@ export function timelineEntry(message: MessageView): TimelineEntry | null {
     preview: links.preview,
     sha: links.headSha ?? links.sha,
     mergeSha: links.mergeSha,
+    publishedSha: links.publishedSha,
+    compare: links.compare,
     machine: str(block.machine),
     model: str(data.model),
     where: str(data.where),
@@ -260,7 +265,7 @@ export function timelineEntry(message: MessageView): TimelineEntry | null {
   };
 }
 
-function parseStepRecords(data: Record<string, unknown>): StepRecord[] | undefined {
+function parseStepRecords(data: Record<string, unknown>, pipeline: Pipeline): StepRecord[] | undefined {
   if (!Array.isArray(data.steps)) return undefined;
   const out: StepRecord[] = [];
   for (const item of data.steps) {
@@ -270,8 +275,9 @@ function parseStepRecords(data: Record<string, unknown>): StepRecord[] | undefin
     const status = str(rec.status);
     if (!name || !status) continue;
     const kind = str(rec.kind);
-    // Keep meaningful workflow steps (agent steps or steps matching our 6 stages).
-    if (kind !== "agent" && !stageForStep(name)) continue;
+    // Keep meaningful workflow steps (agent steps or steps matching the pipeline's stages).
+    if (/^(snapshot\/|@pool:)/i.test(name)) continue;
+    if (kind !== "agent" && !stageForStep(name, pipeline)) continue;
     const rk = str(rec.whereKind);
     const whereKind: RuntimeKind | undefined = rk === "cloud" || rk === "remote" || rk === "local" ? rk : undefined;
     out.push({
@@ -302,24 +308,37 @@ export async function getEpicDetail(team: Board, id: string): Promise<EpicDetail
     .sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
 
   // Extract latest authoritative steps[] snapshot & startedAt/sandboxId from newest event carrying them.
+  const summary = summarize(view.message, liveReplies.length);
   let steps: StepRecord[] | undefined;
+  let stepsPruned: number | undefined;
   let startedAt: string | undefined;
   let sandboxId: string | undefined;
   for (let i = allMessages.length - 1; i >= 0; i--) {
     const block = parseFence(allMessages[i]!.text, EVENT_FENCE);
     const data = block && block.data && typeof block.data === "object" ? (block.data as Record<string, unknown>) : null;
     if (!data) continue;
-    if (!steps) steps = parseStepRecords(data);
+    if (!steps) {
+      steps = parseStepRecords(data, summary.pipeline);
+      if (steps && typeof data.stepsPruned === "number" && data.stepsPruned > 0) stepsPruned = data.stepsPruned;
+    }
     if (!startedAt) startedAt = str(data.startedAt);
     if (!sandboxId) sandboxId = str(data.sandboxId);
   }
+  let compare: string | undefined;
+  let publishedSha: string | undefined;
+  for (const entry of entries) {
+    if (entry.compare) compare = entry.compare;
+    if (entry.publishedSha) publishedSha = entry.publishedSha;
+  }
 
-  const summary = summarize(view.message, liveReplies.length);
   return {
     ...summary,
     ...(startedAt ? { startedAt } : {}),
     ...(steps ? { steps } : {}),
+    ...(stepsPruned ? { stepsPruned } : {}),
     ...(sandboxId ? { sandboxId } : {}),
+    ...(compare ? { compare } : {}),
+    ...(publishedSha ? { publishedSha } : {}),
     timeline: entries,
   };
 }

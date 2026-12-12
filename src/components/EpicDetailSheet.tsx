@@ -3,12 +3,15 @@
 import { useEffect, useRef, useState } from "react";
 import { clockTime, formatDuration, formatModel, relativeTime, shortSha } from "@/lib/format";
 import type { EpicDetail, EpicSummary, StepRecord, TimelineEntry } from "@/lib/queries";
-import { PrChip, PreviewChip, ShaChip, WhereBadge } from "./Chips";
+import { CompareChip, PrChip, PreviewChip, ShaChip, WhereBadge } from "./Chips";
 import { StatusBadge } from "./StatusBadge";
 import { StepProgressBar } from "./StepProgressBar";
 
 function entryTone(entry: TimelineEntry): string {
-  if (entry.type === "workflow.run_ended") return entry.mergeSha || entry.outcome === "merged" ? "bg-ship" : entry.ok === false ? "bg-stop" : "bg-done";
+  if (entry.type === "workflow.run_ended") {
+    if (entry.outcome && /^partial/i.test(entry.outcome)) return "bg-pause";
+    return entry.mergeSha || entry.outcome === "merged" || entry.outcome === "landed" ? "bg-ship" : entry.ok === false ? "bg-stop" : "bg-done";
+  }
   if (entry.type === "workflow.needs_input" || entry.type === "workflow.run_paused" || entry.type === "relay.stall" || entry.type === "thread.needs_input") return "bg-pause";
   if (entry.ok === false) return "bg-stop";
   if (entry.ok === true) return "bg-ship";
@@ -168,7 +171,7 @@ export function EpicDetailSheet({
         <header className="flex items-start gap-3 border-b border-ink-800 px-5 pb-4 pt-3 md:pt-[max(1.25rem,env(safe-area-inset-top))]">
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2">
-              {epic && <StatusBadge status={epic.status} size="md" />}
+              {epic && <StatusBadge status={epic.status} size="md" workflow={epic.workflow} />}
               {epic && <span className="rounded-md bg-ink-800 px-1.5 py-0.5 font-mono text-[11px] text-ink-300 ring-1 ring-inset ring-ink-700">{epic.channel}</span>}
             </div>
             <h2 className="mt-2 text-[18px] font-semibold leading-snug text-ink-100">{epic?.title ?? "Loading…"}</h2>
@@ -199,15 +202,24 @@ export function EpicDetailSheet({
               <p className="mt-1 whitespace-pre-wrap break-words text-[13.5px] leading-relaxed text-pause">{epic.blocker}</p>
             </div>
           )}
+          {epic?.status === "partial" && (
+            <div className="mt-3 rounded-xl bg-pause/8 p-3 ring-1 ring-inset ring-pause/40">
+              <div className="text-[10px] font-semibold uppercase tracking-[0.1em] text-pause">Partially landed · needs follow-up</div>
+              <p className="mt-1 whitespace-pre-wrap break-words text-[13.5px] leading-relaxed text-pause">
+                {epic.blocker ?? "Some slices bounced; re-run them in a follow-up wave."}
+              </p>
+            </div>
+          )}
           {(epic?.status === "stopped" || epic?.status === "cancelled") && epic.blocker && (
             <div className="mt-3 rounded-xl bg-stop/8 p-3 text-[13.5px] text-stop ring-1 ring-inset ring-stop/25">{epic.blocker}</div>
           )}
 
-          {epic && (epic.pr || epic.preview || epic.sha) && (
+          {epic && (epic.pr || epic.preview || epic.sha || detail?.compare) && (
             <div className="mt-3 flex flex-wrap gap-2">
               {epic.pr && <PrChip href={epic.pr} number={epic.prNumber} />}
               {epic.preview && <PreviewChip href={epic.preview} />}
-              {epic.sha && <ShaChip sha={epic.sha} merged={epic.status === "merged"} />}
+              {detail?.compare && <CompareChip href={detail.compare} />}
+              {epic.sha && <ShaChip sha={epic.sha} merged={epic.status === "merged" || epic.status === "partial"} />}
             </div>
           )}
 
@@ -229,7 +241,17 @@ export function EpicDetailSheet({
               <Meta label="Updated">{relativeTime(epic.updatedAt, now)}</Meta>
               <Meta label={epic.kind === "epic" ? "Run" : "Thread"}>{epic.runId ?? epic.threadId ?? "—"}</Meta>
               {epic.sha ? (
-                <Meta label={epic.status === "merged" ? "Merge SHA" : "Head SHA"}>{shortSha(epic.sha, 12)}</Meta>
+                <Meta
+                  label={
+                    detail?.publishedSha && detail.publishedSha === epic.sha
+                      ? "Published SHA"
+                      : epic.status === "merged"
+                        ? "Merge SHA"
+                        : "Head SHA"
+                  }
+                >
+                  {shortSha(epic.sha, 12)}
+                </Meta>
               ) : (
                 <Meta label="Events">{epic.events}</Meta>
               )}
@@ -240,6 +262,11 @@ export function EpicDetailSheet({
             <>
               <h3 className="mb-2.5 mt-5 text-[11px] font-semibold uppercase tracking-[0.12em] text-ink-400">Steps</h3>
               <StepsList steps={detail.steps} now={now} />
+              {detail.stepsPruned ? (
+                <p className="mt-1.5 text-[11.5px] text-ink-500">
+                  {detail.stepsPruned} older step{detail.stepsPruned === 1 ? "" : "s"} not shown (trimmed to fit the board).
+                </p>
+              ) : null}
             </>
           )}
 

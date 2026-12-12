@@ -12,16 +12,22 @@ import {
 import {
   decodeExec,
   decodeStages,
+  detectPipeline,
   encodeExec,
   encodeStages,
   endedStatus,
   extractLinks,
+  isPreflightCheck,
   isTerminal,
   observationForEvent,
   outcomeOk,
+  PARTIAL_OUTCOMES,
   progressFromSteps,
   STAGE_LABELS,
+  stageForStep,
+  swarmRound,
   type EpicStatus,
+  type Pipeline,
   type RuntimeKind,
   type WorkflowStepSnapshot,
 } from "./steps";
@@ -41,6 +47,8 @@ export interface IngestResult {
 
 export const EVENT_FENCE = "t3-event";
 export const ROOT_FENCE = "t3-root";
+/** Vercel Board rejects message text longer than this (HTTP 502 "ingest failed"). */
+export const MAX_MESSAGE_CHARS = 10_000;
 
 /* ------------------------------------------------------------------------------------------ */
 /* Keys, labels, and text                                                                     */
@@ -66,15 +74,69 @@ function urlLabel(value: string | undefined): string | undefined {
   return value;
 }
 
-/** JSON safe to put inside a ``` fence: backticks are escaped as ` (still valid JSON). */
+/**
+ * Compact JSON safe to put inside a ``` fence: backticks are escaped as ` (still valid
+ * JSON), and compact JSON never contains a raw newline, so the fence can't be closed early.
+ */
 export function fencedJson(fence: string, value: unknown): string {
-  const json = JSON.stringify(value, null, 2).replace(/`/g, "\\u0060");
+  const json = JSON.stringify(value).replace(/`/g, "\\u0060");
   return `\`\`\`${fence}\n${json}\n\`\`\``;
 }
 
+const FENCE_RE = (fence: string) => new RegExp("```" + fence + "\\n([\\s\\S]*?)\\n```", "g");
+
+/**
+ * The trailing structured block a message carries (pretty-printed legacy or compact JSON), or null.
+ * Scanning to the last valid block prevents prose/summaries that quote an example fence from
+ * shadowing the authoritative block appended at the end of rootText / eventMarkdown.
+ */
+export function parseFence(text: string, fence: string = EVENT_FENCE): Record<string, unknown> | null {
+  const re = FENCE_RE(fence);
+  let last: Record<string, unknown> | null = null;
+  for (let match = re.exec(text); match; match = re.exec(text)) {
+    try {
+      const value: unknown = JSON.parse(match[1]!);
+      if (value && typeof value === "object" && !Array.isArray(value)) {
+        last = value as Record<string, unknown>;
+      }
+    } catch {
+      // Ignore malformed quoted examples earlier in the text.
+    }
+  }
+  return last;
+}
+
+function sha256(text: string): string {
+  return createHash("sha256").update(text).digest("hex");
+}
+
+/**
+ * Whether a message's ```t3-event block records this eventId. Parses the block (legacy
+ * pretty-printed and compact roots alike); falls back to a literal match on both spellings.
+ */
+export function messageHasEvent(text: string, eventId: string): boolean {
+  const block = parseFence(text, EVENT_FENCE);
+  if (block) {
+    if (block.eventId === eventId) return true;
+    return typeof block.eventIdSha256 === "string" && block.eventIdSha256 === sha256(eventId);
+  }
+  const id = JSON.stringify(eventId);
+  return text.includes(`"eventId": ${id}`) || text.includes(`"eventId":${id}`);
+}
+
+/** Cuts text to at most `max` chars (ellipsis included) without splitting a surrogate pair. */
+function cut(text: string, max: number): string {
+  if (text.length <= max) return text;
+  if (max <= 0) return "";
+  let end = max - 1;
+  const unit = text.charCodeAt(end - 1);
+  if (unit >= 0xd800 && unit <= 0xdbff) end -= 1;
+  return `${text.slice(0, end)}…`;
+}
+
 function short(text: string | undefined, max: number): string | undefined {
-  if (!text) return undefined;
-  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+  if (!text || max <= 0) return undefined;
+  return cut(text, max);
 }
 
 /** Inline-code-safe text (no backticks, single line). */
@@ -98,6 +160,16 @@ const TYPE_TITLES: Record<string, string> = {
 
 function titleFromData(d: RelayEventData): string | undefined {
   return dataString(d, "title") ?? dataString(d, "runTitle");
+}
+
+function pipelineOf(d: RelayEventData, current: Record<string, string> = {}, steps?: readonly { name?: unknown }[] | null): Pipeline {
+  return detectPipeline({
+    workflow: dataString(d, "workflow") ?? current.workflow,
+    steps: steps ?? (Array.isArray(d.steps) ? (d.steps as { name?: unknown }[]) : null),
+    step: dataString(d, "step") ?? dataString(d, "phase"),
+    stages: current.stages,
+    stage: current.stage,
+  });
 }
 
 function parseStepsSnapshot(d: RelayEventData): WorkflowStepSnapshot[] | null {
@@ -135,29 +207,169 @@ export function eventTitle(type: string): string {
   return TYPE_TITLES[type] ?? type;
 }
 
-/** Human-readable markdown for one event, followed by its structured ```t3-event block. */
-export function eventMarkdown(event: RelayEvent): string {
+/* ------------------------------------------------------------------------------------------ */
+/* Event markdown, bounded to Vercel Board's message cap                                        */
+/* ------------------------------------------------------------------------------------------ */
+
+const ACTIVE_STEP_RE = /^(running|waiting|working|starting|queued|preparing|in_progress)$/i;
+/** Step fields the board reads back (detail view + progress); anything else is dropped when slimming. */
+const STEP_FIELDS = ["name", "status", "kind", "model", "provider", "where", "whereKind", "sandboxId", "startedAt", "endedAt"] as const;
+/** Identifiers, status and links kept by the minimal fallback block. */
+const ESSENTIAL_KEYS = [
+  "workflowRunId",
+  "parentWorkflowRunId",
+  "threadId",
+  "parentThreadId",
+  "projectId",
+  "repo",
+  "workflow",
+  "title",
+  "runTitle",
+  "step",
+  "phase",
+  "outcome",
+  "workflowStatus",
+  "status",
+  "merged",
+  "headSha",
+  "mergeSha",
+  "publishedSha",
+  "prUrl",
+  "prNumber",
+  "previewUrl",
+  "compareUrl",
+  "stallKind",
+  "model",
+  "where",
+  "whereKind",
+  "sandboxId",
+] as const;
+
+/** A meaningful step: an agent step or one that maps to a stage. Everything else is noise. */
+function isMeaningfulStep(step: unknown, pipeline: Pipeline): boolean {
+  if (!step || typeof step !== "object" || Array.isArray(step)) return false;
+  const rec = step as Record<string, unknown>;
+  if (typeof rec.name !== "string") return false;
+  if (/^(snapshot\/|@pool:)/i.test(rec.name)) return false;
+  return rec.kind === "agent" || stageForStep(rec.name, pipeline) !== null;
+}
+
+function slimStep(step: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const key of STEP_FIELDS) {
+    const v = step[key];
+    if (typeof v === "string") out[key] = cut(v, 200);
+    else if (v !== undefined && v !== null && typeof v !== "object") out[key] = v;
+  }
+  return out;
+}
+
+/** Recursively caps strings and arrays (never touches `steps`, handled separately). */
+function capValue(value: unknown, strMax: number, arrMax: number, depth = 0): unknown {
+  if (typeof value === "string") return cut(value, strMax);
+  if (value === null || typeof value !== "object") return value;
+  if (depth > 6) return null;
+  if (Array.isArray(value)) {
+    const kept = value.slice(0, arrMax).map((v) => capValue(v, strMax, arrMax, depth + 1));
+    return kept;
+  }
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) out[k] = capValue(v, strMax, arrMax, depth + 1);
+  return out;
+}
+
+interface ProseTier {
+  body: number;
+  reason: number;
+  /** Max length of any string inside `data` (Infinity: untouched). */
+  str: number;
+  /** Max items of any non-steps array inside `data`. */
+  arr: number;
+  /** Fewest steps the pruned mode may keep at this tier before trimming prose further. */
+  minSteps: number;
+}
+
+const PROSE_TIERS: ProseTier[] = [
+  { body: 4000, reason: 1000, str: Infinity, arr: Infinity, minSteps: 3 },
+  { body: 1500, reason: 500, str: 1500, arr: 50, minSteps: 3 },
+  { body: 400, reason: 200, str: 300, arr: 10, minSteps: 0 },
+];
+
+type StepsMode = { kind: "all" } | { kind: "meaningful" } | { kind: "pruned"; keep: number };
+
+interface StepsPlan {
+  total: number;
+  meaningful: Record<string, unknown>[];
+  /** Indices into `meaningful`, highest priority first: active steps, then most recent. */
+  priority: number[];
+}
+
+function planSteps(d: RelayEventData, pipeline: Pipeline): StepsPlan | null {
+  if (!Array.isArray(d.steps)) return null;
+  const meaningful = d.steps.filter((s) => isMeaningfulStep(s, pipeline)) as Record<string, unknown>[];
+  const idx = meaningful.map((_, i) => i).reverse();
+  const isActive = (i: number) => typeof meaningful[i]!.status === "string" && ACTIVE_STEP_RE.test((meaningful[i]!.status as string).trim());
+  const priority = [...idx.filter(isActive), ...idx.filter((i) => !isActive(i))];
+  return { total: d.steps.length, meaningful, priority };
+}
+
+function embedData(d: RelayEventData, plan: StepsPlan | null, mode: StepsMode, tier: ProseTier): Record<string, unknown> {
+  const { steps: _steps, ...rest } = d;
+  void _steps;
+  const base =
+    tier.str === Infinity && tier.arr === Infinity ? { ...rest } : (capValue(rest, tier.str, tier.arr) as Record<string, unknown>);
+  if (!plan) return mode.kind === "all" && d.steps !== undefined ? { ...base, steps: d.steps } : base;
+  if (mode.kind === "all") return { ...base, steps: d.steps };
+  let steps: Record<string, unknown>[];
+  if (mode.kind === "meaningful") {
+    steps = plan.meaningful;
+  } else {
+    const keep = new Set(plan.priority.slice(0, mode.keep));
+    steps = plan.meaningful.filter((_, i) => keep.has(i)).map(slimStep);
+  }
+  const omitted = plan.total - steps.length;
+  // stepsOmitted: every step left out (noise included); stepsPruned: meaningful ones cut for size.
+  const pruned = plan.meaningful.length - steps.length;
+  return {
+    ...base,
+    steps,
+    ...(omitted > 0 ? { stepsOmitted: omitted, stepsTotal: plan.total } : {}),
+    ...(pruned > 0 ? { stepsPruned: pruned } : {}),
+  };
+}
+
+function headLine(event: RelayEvent): string {
   const d = event.data;
   const step = dataString(d, "step") ?? dataString(d, "phase");
   const outcome = dataString(d, "outcome");
   const ok = outcomeOk(outcome);
-  const head = [`**${eventTitle(event.type)}**`];
+  const head = [`**${cut(eventTitle(event.type).replace(/\s+/g, " "), 120)}**`];
   if (step) head.push(code(step));
-  if (outcome) head.push(ok === true ? `✅ ${outcome}` : ok === false ? `❌ ${outcome}` : outcome);
+  if (outcome) {
+    const o = cut(outcome.replace(/\s+/g, " "), 120);
+    head.push(ok === true ? `✅ ${o}` : ok === false ? `❌ ${o}` : PARTIAL_OUTCOMES.has(outcome.toLowerCase()) ? `⚠️ ${o}` : o);
+  }
   if (event.type === "workflow.run_ended") head.push(`→ ${endedStatus(d)}`);
-  const lines = [head.join(" · ")];
+  return head.join(" · ");
+}
 
-  const body = short(dataString(d, "summary") ?? dataString(d, "message"), 4000);
+function renderEvent(event: RelayEvent, tier: ProseTier, data: Record<string, unknown>): string {
+  const d = event.data;
+  const lines = [headLine(event)];
+
+  const body = short(dataString(d, "summary") ?? dataString(d, "message"), tier.body);
   if (body) lines.push("", body);
-  const reason = short(dataString(d, "reason"), 1000);
+  const reason = short(dataString(d, "reason"), tier.reason);
   if (reason) lines.push("", `> ${reason.replace(/\n/g, "\n> ")}`);
   if (event.type === "relay.stall" && dataString(d, "stallKind")) lines.push("", `Stall: ${code(dataString(d, "stallKind")!)}`);
 
   const links = extractLinks(d);
   const refs: string[] = [];
-  if (links.pr) refs.push(`[PR${links.prNumber ? ` #${links.prNumber}` : ""}](${links.pr})`);
-  if (links.preview) refs.push(`[Preview](${links.preview})`);
+  if (links.pr && links.pr.length <= 512) refs.push(`[PR${links.prNumber ? ` #${links.prNumber}` : ""}](${links.pr})`);
+  if (links.preview && links.preview.length <= 512) refs.push(`[Preview](${links.preview})`);
+  if (links.compare && links.compare.length <= 512) refs.push(`[Compare](${links.compare})`);
   if (links.mergeSha) refs.push(`merged ${code(links.mergeSha.slice(0, 12))}`);
+  else if (links.publishedSha) refs.push(`published ${code(links.publishedSha.slice(0, 12))}`);
   else if (links.sha) refs.push(`head ${code(links.sha.slice(0, 12))}`);
   if (refs.length) lines.push("", refs.join(" · "));
 
@@ -168,10 +380,88 @@ export function eventMarkdown(event: RelayEvent): string {
       type: event.type,
       timestamp: event.timestamp,
       machine: event.machine,
-      data: d,
+      data,
     }),
   );
   return lines.join("\n");
+}
+
+function normalizeTimestamp(ts: string): string {
+  if (ts.length <= 64) return ts;
+  const ms = Date.parse(ts);
+  return Number.isFinite(ms) ? new Date(ms).toISOString() : cut(ts, 64);
+}
+
+function minimalEvent(event: RelayEvent, budget: number): string {
+  const d = event.data;
+  const ts = normalizeTimestamp(event.timestamp);
+  const picked: Record<string, unknown> = {};
+  for (const key of ESSENTIAL_KEYS) {
+    const v = d[key];
+    if (typeof v === "string") picked[key] = cut(v, 200);
+    else if (typeof v === "number" || typeof v === "boolean") picked[key] = v;
+  }
+  if (Array.isArray(d.steps)) picked.stepsOmitted = d.steps.length;
+  picked.truncated = true;
+  const note = `_Event trimmed to fit the board's ${MAX_MESSAGE_CHARS.toLocaleString("en-US")}-character limit._`;
+  const text = [headLine(event), "", note, "", fencedJson(EVENT_FENCE, { eventId: event.eventId, type: event.type, timestamp: ts, machine: event.machine, data: picked })].join("\n");
+  if (text.length <= budget) return text;
+  // Last resort (absurdly long or heavily escaped ids/type/machine/timestamp): enforce exact serialized budget.
+  const makeUltra = (hashId: boolean) => {
+    const ultra: Record<string, unknown> = {
+      ...(hashId ? { eventIdSha256: sha256(event.eventId) } : { eventId: event.eventId }),
+      type: cut(event.type, 120),
+      timestamp: ts,
+      machine: cut(event.machine, 120),
+      data: { truncated: true },
+    };
+    return [`**${cut(eventTitle(event.type), 120)}**`, "", fencedJson(EVENT_FENCE, ultra)].join("\n");
+  };
+  if (event.eventId.length <= 512) {
+    const withId = makeUltra(false);
+    if (withId.length <= budget) return withId;
+  }
+  const hashed = makeUltra(true);
+  if (hashed.length <= budget) return hashed;
+  return fencedJson(EVENT_FENCE, { eventIdSha256: sha256(event.eventId), type: cut(event.type, 64), timestamp: ts, data: { truncated: true } });
+}
+
+/**
+ * Human-readable markdown for one event, followed by its structured ```t3-event block, never
+ * longer than `budget` characters. Degrades in order: compact JSON as-is → noise steps
+ * (`snapshot/*`, `@pool:*`, infra) dropped → meaningful steps pruned (active and most recent
+ * kept, `stepsOmitted` recorded) → prose trimmed → a minimal block of identifiers. The JSON is
+ * always re-serialized from a smaller value, never sliced, so the fence always parses.
+ */
+export function eventMarkdown(event: RelayEvent, budget: number = MAX_MESSAGE_CHARS): string {
+  const d = event.data;
+  const plan = planSteps(d, pipelineOf(d));
+  for (const tier of PROSE_TIERS) {
+    const attempt = (mode: StepsMode) => renderEvent(event, tier, embedData(d, plan, mode, tier));
+    let text = attempt({ kind: "all" });
+    if (text.length <= budget) return text;
+    if (!plan) continue;
+    text = attempt({ kind: "meaningful" });
+    if (text.length <= budget) return text;
+    // Largest number of steps that fits (more steps → longer text, so binary search works).
+    let lo = 0;
+    let hi = plan.meaningful.length;
+    let bestKeep = -1;
+    let best = "";
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      const t = attempt({ kind: "pruned", keep: mid });
+      if (t.length <= budget) {
+        bestKeep = mid;
+        best = t;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    if (bestKeep >= Math.min(tier.minSteps, plan.meaningful.length)) return best;
+  }
+  return minimalEvent(event, budget);
 }
 
 /* ------------------------------------------------------------------------------------------ */
@@ -217,6 +507,26 @@ function blockerFor(event: RelayEvent): string {
   );
 }
 
+/** Why a SWARM wave landed only partially (bounced slices), for the amber callout. */
+function partialBlocker(event: RelayEvent): string {
+  const d = event.data;
+  const bounced = Array.isArray(d.bouncedSlices) ? d.bouncedSlices : [];
+  const names = bounced
+    .map((b) => (typeof b === "string" ? b : b && typeof b === "object" ? (b as Record<string, unknown>).slug : undefined))
+    .filter((n): n is string => typeof n === "string" && n.trim() !== "");
+  const bouncedText = names.length
+    ? `${names.length} slice${names.length === 1 ? "" : "s"} bounced: ${names.join(", ")}`
+    : bounced.length
+      ? `${bounced.length} slice${bounced.length === 1 ? "" : "s"} bounced`
+      : undefined;
+  return (
+    labelValue(dataString(d, "reason")) ??
+    labelValue(bouncedText) ??
+    labelValue(dataString(d, "summary")) ??
+    "Partial land: some slices bounced; follow-up needed"
+  );
+}
+
 export interface RootPatch {
   set: Record<string, string>;
   unset: string[];
@@ -227,22 +537,32 @@ function statusFromWorkflowSync(d: RelayEventData): EpicStatus | undefined {
   if (!wfStatus) return undefined;
   if (wfStatus === "running" || wfStatus === "waiting") return "running";
   if (wfStatus === "paused") return "paused";
-  if (wfStatus === "completed" || wfStatus === "stopped" || wfStatus === "cancelled" || wfStatus === "canceled") {
+  if (["completed", "stopped", "cancelled", "canceled", "failed", "error"].includes(wfStatus)) {
     return endedStatus({ outcome: dataString(d, "outcome") ?? wfStatus, merged: d.merged, mergeSha: d.mergeSha });
   }
   return undefined;
 }
 
+/** A terminal status more specific than the generic `completed` fallback may replace it. */
+function upgradesCompleted(currentStatus: EpicStatus | undefined, next: EpicStatus | undefined): boolean {
+  return currentStatus === "completed" && (next === "merged" || next === "partial");
+}
+
 /**
  * How one event changes a root's labels, given the labels it has now. Out-of-order safe:
  * `updated` holds the newest event timestamp seen, and status/step only move for events at or
- * after it. Terminal statuses (merged/completed/stopped/cancelled) are never reverted on epics.
+ * after it. Terminal statuses (merged/completed/partial/stopped/cancelled) are never reverted on
+ * epics; only the generic `completed` may be refined to `merged` or `partial`.
+ *
+ * Always computed from the complete incoming event (before its stored markdown is compacted).
+ * `replay`: the event's reply already landed on an earlier delivery, so this only repairs
+ * labels — incremental round counts are never bumped again.
  */
 export function rootPatch(
   current: Record<string, string>,
   event: RelayEvent,
   kind: "epic" | "thread",
-  context?: { rootChannel?: string; targetChannel?: string },
+  context?: { rootChannel?: string; targetChannel?: string; replay?: boolean },
 ): RootPatch {
   const set: Record<string, string> = {};
   const unset: string[] = [];
@@ -257,12 +577,13 @@ export function rootPatch(
   if (kind === "epic") {
     const locked = isTerminal(currentStatus);
     if (event.type === "workflow.run_ended") {
-      if (!locked || isNewer) status = endedStatus(d);
+      const ended = endedStatus(d);
+      if (!locked || upgradesCompleted(currentStatus, ended)) status = ended;
     } else if (event.type === "workflow.state_synced") {
       const synced = statusFromWorkflowSync(d);
       if (synced) {
-        if (!locked) status = synced;
-        else if (currentStatus === "completed" && synced === "merged") status = "merged";
+        if (!locked && (isNewer || isTerminal(synced))) status = synced;
+        else if (upgradesCompleted(currentStatus, synced)) status = synced;
       }
     } else if (!locked && isNewer) {
       if (PAUSE_TYPES.has(event.type)) status = "paused";
@@ -277,6 +598,7 @@ export function rootPatch(
 
   if (status && status !== currentStatus) set.status = status;
   if (status === "paused") set.blocker = blockerFor(event);
+  else if (status === "partial") set.blocker = partialBlocker(event);
   else if (status === "stopped" || status === "cancelled") {
     const reason = labelValue(dataString(d, "reason"));
     if (reason) set.blocker = reason;
@@ -286,10 +608,11 @@ export function rootPatch(
   // Step progress: if the event carries T3's authoritative `steps` list, compute directly from it;
   // otherwise fold individual step observations incrementally.
   const stepsSnapshot = parseStepsSnapshot(d);
-  const snapProgress = stepsSnapshot ? progressFromSteps(stepsSnapshot) : null;
+  const pipeline = pipelineOf(d, current, stepsSnapshot);
+  const snapProgress = stepsSnapshot ? progressFromSteps(stepsSnapshot, pipeline) : null;
   if (snapProgress) {
     const encoded = encodeStages(snapProgress.rounds);
-    if (encoded && encoded !== current.stages) set.stages = encoded;
+    if ((isNewer || !current.stages) && encoded && encoded !== current.stages) set.stages = encoded;
     if (isNewer || !current.stage) {
       if (snapProgress.step) set.step = labelValue(snapProgress.step, 64)!;
       if (snapProgress.stage) {
@@ -298,17 +621,27 @@ export function rootPatch(
       }
     }
   } else {
-    const obs = observationForEvent(event);
+    const stepField = dataString(d, "step") ?? dataString(d, "phase");
+    const rounds = decodeStages(current.stages);
+    const waveStarted = ["build", "verify", "qa", "publish"].some((s) => (rounds[s as keyof typeof rounds] ?? 0) > 0);
+    const preflight = pipeline === "swarm" && !!stepField && isPreflightCheck(stepField) && !waveStarted;
+    const obs = preflight ? null : observationForEvent(event, pipeline);
     if (obs) {
-      const rounds = decodeStages(current.stages);
-      if (event.type === "thread.run_settled") rounds[obs.stage] = (rounds[obs.stage] ?? 0) + 1;
-      else rounds[obs.stage] = Math.max(rounds[obs.stage] ?? 0, 1);
+      if (pipeline === "swarm") {
+        // Parallel slices are one round; only repair attempts / re-verify / QA rounds count.
+        const round = stepField && stageForStep(stepField, "swarm") === obs.stage ? swarmRound(stepField) : 1;
+        rounds[obs.stage] = Math.max(rounds[obs.stage] ?? 0, round);
+      } else if (event.type === "thread.run_settled" && !context?.replay) {
+        rounds[obs.stage] = (rounds[obs.stage] ?? 0) + 1;
+      } else {
+        rounds[obs.stage] = Math.max(rounds[obs.stage] ?? 0, 1);
+      }
       const encoded = encodeStages(rounds);
       if (encoded !== current.stages) set.stages = encoded;
       if (isNewer) {
         const stepName =
           labelValue(dataString(d, "step") ?? dataString(d, "phase"), 64) ??
-          (obs.stage === "ci" ? "pr-watch" : obs.stage === "ship" ? "ship" : STAGE_LABELS[obs.stage].toLowerCase());
+          (obs.stage === "ci" ? "pr-watch" : STAGE_LABELS[obs.stage].toLowerCase());
         set.step = stepName;
         const okSuffix = obs.ok === true ? ":1" : obs.ok === false ? ":0" : "";
         set.stage = `${obs.stage}${okSuffix}`;
@@ -371,6 +704,8 @@ export function rootPatch(
   }
 
   for (const key of unset) delete set[key];
+  // No-op writes (e.g. a replayed delivery re-deriving the same blocker) are dropped.
+  for (const [key, value] of Object.entries(set)) if (current[key] === value) delete set[key];
   return { set, unset: [...new Set(unset)].filter((k) => current[k] !== undefined) };
 }
 
@@ -401,28 +736,45 @@ async function freshLabels(writer: Board, root: MessageView): Promise<Record<str
   }
 }
 
-function rootText(event: RelayEvent, group: Grouping, embedEvent: boolean): string {
+/** The root's text, never longer than MAX_MESSAGE_CHARS (the embedded event gets what's left). */
+export function rootText(event: RelayEvent, group: Grouping, embedEvent: boolean): string {
   const d = event.data;
-  const title =
+  const rawTitle =
     titleFromData(d) ??
     (group.kind === "epic" ? `Workflow ${dataString(d, "workflow") ?? "run"}` : `Thread ${group.groupId.slice(0, 12)}`);
+  const title = cut(rawTitle.replace(/\s+/g, " ").trim(), 300);
   const meta: string[] = [];
   if (group.kind === "epic") {
-    if (dataString(d, "workflow")) meta.push(`workflow ${code(dataString(d, "workflow")!)}`);
-    meta.push(`run ${code(group.groupId)}`);
+    if (dataString(d, "workflow")) meta.push(`workflow ${code(cut(dataString(d, "workflow")!, 128))}`);
+    meta.push(`run ${code(cut(group.groupId, 128))}`);
   } else {
-    meta.push(`thread ${code(group.groupId)}`);
+    meta.push(`thread ${code(cut(group.groupId, 128))}`);
   }
-  if (dataString(d, "projectId")) meta.push(`project ${code(dataString(d, "projectId")!)}`);
-  meta.push(`via ${code(event.machine)}`);
-  const header = `### ${title.replace(/\n/g, " ")}\n\n${meta.join(" · ")}`;
-  if (embedEvent) return `${header}\n\n${eventMarkdown(event)}`;
+  if (dataString(d, "projectId")) meta.push(`project ${code(cut(dataString(d, "projectId")!, 128))}`);
+  meta.push(`via ${code(cut(event.machine, 128))}`);
+  const header = `### ${title}\n\n${meta.join(" · ")}`;
+  if (embedEvent) return `${header}\n\n${eventMarkdown(event, MAX_MESSAGE_CHARS - header.length - 2)}`;
+  const full = `${header}\n\n${fencedJson(ROOT_FENCE, {
+    kind: group.kind,
+    groupId: cut(group.groupId, 1000),
+    projectId: short(dataString(d, "projectId"), 500) ?? null,
+    workflow: short(dataString(d, "workflow"), 500) ?? null,
+    createdBy: cut(event.eventId, 1000),
+  })}`;
+  if (full.length <= MAX_MESSAGE_CHARS) return full;
+  // Heavily escaped IDs (e.g. backticks/quotes) can expand 6x in JSON: hash oversized fields to guarantee <= budget.
+  const compact = `${header}\n\n${fencedJson(ROOT_FENCE, {
+    kind: group.kind,
+    ...(group.groupId.length <= 256 ? { groupId: group.groupId } : { groupIdSha256: sha256(group.groupId) }),
+    projectId: short(dataString(d, "projectId"), 128) ?? null,
+    workflow: short(dataString(d, "workflow"), 128) ?? null,
+    ...(event.eventId.length <= 256 ? { createdBy: event.eventId } : { createdBySha256: sha256(event.eventId) }),
+  })}`;
+  if (compact.length <= MAX_MESSAGE_CHARS) return compact;
   return `${header}\n\n${fencedJson(ROOT_FENCE, {
     kind: group.kind,
-    groupId: group.groupId,
-    projectId: dataString(d, "projectId") ?? null,
-    workflow: dataString(d, "workflow") ?? null,
-    createdBy: event.eventId,
+    groupIdSha256: sha256(group.groupId),
+    createdBySha256: sha256(event.eventId),
   })}`;
 }
 
@@ -454,21 +806,15 @@ async function ingestOne(team: Board, event: RelayEvent, options: IngestOptions)
 
   const already = await findPosted(writer, evtKey);
   if (already) {
-    // Self-heal root labels only for idempotent state_synced snapshots or un-patched roots
-    // (never re-increment incremental thread.run_settled round counts on normal retries).
+    // The reply landed on an earlier delivery, but its label write may not have (e.g. the reply
+    // succeeded, then label() answered 5xx). Repair the root's labels — terminal status, sha,
+    // blocker, step — in replay mode, which never re-increments thread.run_settled rounds.
     const rootId = already.re ?? already.id;
     const rootMsg = already.re ? await findPosted(writer, group.rootKey) : already;
     if (rootMsg) {
       const current = await freshLabels(writer, rootMsg);
-      if (event.type === "workflow.state_synced" || !current.updated) {
-        const patch = rootPatch(current, event, group.kind, { rootChannel: rootMsg.channel, targetChannel: group.channel });
-        if (Object.keys(patch.set).length > 0 || patch.unset.length > 0) {
-          await writer.label(rootId, {
-            ...(Object.keys(patch.set).length ? { set: patch.set } : {}),
-            ...(patch.unset.length ? { unset: patch.unset } : {}),
-          });
-        }
-      }
+      const patch = rootPatch(current, event, group.kind, { rootChannel: rootMsg.channel, targetChannel: group.channel, replay: true });
+      await applyPatch(writer, rootId, patch);
     }
     return { ...base, status: "duplicate", channel: already.channel, rootKey: group.rootKey, rootId, messageId: already.id };
   }
@@ -485,24 +831,28 @@ async function ingestOne(team: Board, event: RelayEvent, options: IngestOptions)
       ...(startsRoot ? patch.set : {}),
     };
     root = await writer.post(group.channel, { text: rootText(event, group, startsRoot), labels, id: group.rootKey });
-    // Our post made the root only if its text embeds our eventId (a concurrent delivery may have won).
-    if (startsRoot && root.text.includes(`"eventId": ${JSON.stringify(event.eventId)}`)) {
+    // Our post made the root only if its event block carries our eventId (a concurrent delivery may have won).
+    if (startsRoot && messageHasEvent(root.text, event.eventId)) {
       return { ...base, status: "created", channel: root.channel, rootKey: group.rootKey, rootId: root.id, messageId: root.id };
     }
-  } else if (startsRoot && root.text.includes(`"eventId": ${JSON.stringify(event.eventId)}`)) {
+  } else if (startsRoot && messageHasEvent(root.text, event.eventId)) {
     return { ...base, status: "duplicate", channel: root.channel, rootKey: group.rootKey, rootId: root.id, messageId: root.id };
   }
 
+  // The label patch comes from the complete event, before eventMarkdown compacts what's stored.
   const current = await freshLabels(writer, root);
-  const reply = await writer.reply(root.id, { text: eventMarkdown(event), id: evtKey });
   const patch = rootPatch(current, event, group.kind, { rootChannel: root.channel, targetChannel: group.channel });
-  if (Object.keys(patch.set).length > 0 || patch.unset.length > 0) {
-    await writer.label(root.id, {
-      ...(Object.keys(patch.set).length ? { set: patch.set } : {}),
-      ...(patch.unset.length ? { unset: patch.unset } : {}),
-    });
-  }
+  const reply = await writer.reply(root.id, { text: eventMarkdown(event), id: evtKey });
+  await applyPatch(writer, root.id, patch);
   return { ...base, status: "appended", channel: root.channel, rootKey: group.rootKey, rootId: root.id, messageId: reply.id };
+}
+
+async function applyPatch(writer: Board, rootId: string, patch: RootPatch): Promise<void> {
+  if (Object.keys(patch.set).length === 0 && patch.unset.length === 0) return;
+  await writer.label(rootId, {
+    ...(Object.keys(patch.set).length ? { set: patch.set } : {}),
+    ...(patch.unset.length ? { unset: patch.unset } : {}),
+  });
 }
 
 /**
