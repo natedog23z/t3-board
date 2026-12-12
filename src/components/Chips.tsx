@@ -26,6 +26,18 @@ export function PreviewChip({ href }: { href: string }) {
   );
 }
 
+/** SWARM: the GitHub compare view of a published wave. */
+export function CompareChip({ href }: { href: string }) {
+  return (
+    <a href={href} target="_blank" rel="noreferrer noopener" className={`${base} pointer-events-auto bg-ink-800 text-ink-100 ring-ink-600 hover:bg-ink-700`}>
+      <svg viewBox="0 0 24 24" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+        <path d="M7 4v12M17 8v12M4 13l3 3 3-3M14 11l3-3 3 3" />
+      </svg>
+      Compare
+    </a>
+  );
+}
+
 export function ShaChip({ sha, merged }: { sha: string; merged?: boolean }) {
   return (
     <span className={`${base} pointer-events-none bg-ink-900 font-mono text-[11.5px] ring-ink-700 ${merged ? "text-ship" : "text-ink-300"}`} title={sha}>

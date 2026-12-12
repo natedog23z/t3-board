@@ -27,7 +27,11 @@ const STATE_WORD: Record<StageState, string> = {
 export function StepProgressBar({ progress, size = "sm" }: { progress: StageProgress[]; size?: "sm" | "lg" }) {
   const summary = progress.map((p) => `${p.label} ${STATE_WORD[p.state]}`).join(", ");
   return (
-    <ol className="grid grid-cols-6 gap-1" aria-label={`Progress: ${summary}`}>
+    <ol
+      className="grid gap-1"
+      style={{ gridTemplateColumns: `repeat(${Math.max(progress.length, 1)}, minmax(0, 1fr))` }}
+      aria-label={`Progress: ${summary}`}
+    >
       {progress.map((p) => (
         <li key={p.stage} className="min-w-0">
           <div className="relative">

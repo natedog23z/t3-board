@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { relativeTime } from "@/lib/format";
 import type { EpicSummary } from "@/lib/queries";
-import { ACTIVE_STATUSES, SHIPPED_STATUSES } from "@/lib/steps";
+import { inActiveView, inShippedView } from "@/lib/steps";
 import { EpicCard } from "./EpicCard";
 import { EpicDetailSheet } from "./EpicDetailSheet";
 import type { EpicsResponse } from "./types";
@@ -19,8 +19,8 @@ const TABS: { key: Tab; label: string }[] = [
 ];
 
 function inTab(epic: EpicSummary, tab: Tab): boolean {
-  if (tab === "active") return ACTIVE_STATUSES.includes(epic.status);
-  if (tab === "shipped") return SHIPPED_STATUSES.includes(epic.status);
+  if (tab === "active") return inActiveView(epic.status);
+  if (tab === "shipped") return inShippedView(epic.status);
   return true;
 }
 

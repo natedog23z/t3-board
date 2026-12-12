@@ -7,14 +7,15 @@ import { StatusBadge } from "./StatusBadge";
 import { StepProgressBar } from "./StepProgressBar";
 
 export function EpicCard({ epic, now, onOpen, selected }: { epic: EpicSummary; now: number; onOpen: (id: string) => void; selected?: boolean }) {
-  const merged = epic.status === "merged";
+  const merged = epic.status === "merged" || epic.status === "partial";
+  const attention = epic.status === "paused" || epic.status === "partial";
   const modelLabel = formatModel(epic.model);
   const whereLabel = epic.where ?? (epic.machine ? (epic.machine === "mac-mini" ? "Mac mini" : epic.machine) : undefined);
   return (
     <article
       className={`group relative min-w-0 rounded-2xl border bg-ink-900/80 p-4 transition-colors ${
         selected ? "border-run/50 bg-ink-850" : "border-ink-700/80 hover:border-ink-600 hover:bg-ink-850"
-      } ${epic.status === "paused" ? "shadow-[inset_3px_0_0_var(--color-pause)]" : ""}`}
+      } ${attention ? "shadow-[inset_3px_0_0_var(--color-pause)]" : ""}`}
     >
       <button
         type="button"
@@ -24,7 +25,7 @@ export function EpicCard({ epic, now, onOpen, selected }: { epic: EpicSummary; n
       />
 
       <div className="pointer-events-none relative flex items-center gap-2">
-        <StatusBadge status={epic.status} />
+        <StatusBadge status={epic.status} workflow={epic.workflow} />
         <span className="min-w-0 truncate rounded-md bg-ink-800 px-1.5 py-0.5 font-mono text-[11px] text-ink-300 ring-1 ring-inset ring-ink-700">
           {epic.channel}
         </span>
@@ -67,7 +68,7 @@ export function EpicCard({ epic, now, onOpen, selected }: { epic: EpicSummary; n
         </div>
       )}
 
-      {epic.status === "paused" && epic.blocker && (
+      {attention && epic.blocker && (
         <p className="pointer-events-none relative mt-3 rounded-lg bg-pause/8 px-2.5 py-2 text-[12.5px] leading-snug text-pause ring-1 ring-inset ring-pause/20">
           <span className="line-clamp-2">{epic.blocker}</span>
         </p>
