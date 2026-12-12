@@ -31,6 +31,7 @@ export interface EpicSummary {
   status: EpicStatus;
   /** Which stage pipeline `progress` follows (run-epic's six stages or a SWARM wave's five). */
   pipeline: Pipeline;
+  goalProgress?: string;
   workflow?: string;
   runId?: string;
   threadId?: string;
@@ -135,6 +136,7 @@ export function summarize(message: MessageView, replies: number): EpicSummary {
     status,
     pipeline,
     workflow: l.workflow,
+    goalProgress: l.goal,
     runId: l.run,
     threadId: l.thread,
     step: l.step,
