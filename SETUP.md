@@ -135,7 +135,7 @@ relay:
 launchctl kickstart -k gui/$(id -u)/com.t3workflow.t3-relay
 ```
 
-`relay.*` events (`relay.stall`, `relay.gap`, `relay.batch`) go to every target.
+`relay.*` events (`relay.gap`, `relay.batch`) go to every target.
 
 ## 5. Install on your iPhone
 

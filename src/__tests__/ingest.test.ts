@@ -41,6 +41,15 @@ afterEach(() => {
 });
 
 describe("ingest: workflow epics", () => {
+  it.each(["synced", "already-up-to-date"])("shows sync-upstream %s as completed in Shipped", async (outcome) => {
+    const wf = { projectId: PROJECT, workflowRunId: "sync1", workflow: "sync-upstream" };
+    await ingestEvent(team, ev("workflow.run_ended", { ...wf, outcome }));
+
+    expect((await rootOf("wf-sync1")).message.labels.status).toBe("completed");
+    const shipped = await listEpics(team, { status: "shipped" });
+    expect(shipped.epics).toMatchObject([{ workflow: "sync-upstream", status: "completed" }]);
+  });
+
   it("groups a whole lifecycle under one wf-<runId> root and tracks labels", async () => {
     const wf = { projectId: PROJECT, workflowRunId: "run1", workflow: "ship-feature" };
     const [started] = await ingestEvent(team, ev("workflow.run_started", { ...wf, title: "Power-ups" }));

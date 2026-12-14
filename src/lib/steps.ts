@@ -158,19 +158,22 @@ export interface StepObservation {
   ok?: boolean;
 }
 
+const STOPPED_OUTCOMES = new Set([
+  ...FAILURE_OUTCOMES,
+  "stopped",
+  "partial-land",
+  "partial_land",
+  "partial",
+  "partially-landed",
+]);
+
 export function endedStatus(data: { outcome?: unknown; merged?: unknown; mergeSha?: unknown }): EpicStatus {
   const outcome = typeof data.outcome === "string" ? data.outcome.trim().toLowerCase() : "";
   if (outcome === "cancelled" || outcome === "canceled") return "cancelled";
-  // Owner handoffs are completed run-epic runs. Other non-success outcomes override stale SHAs.
-  if (outcome && !SUCCESS_OUTCOMES.has(outcome) && outcome !== "ready-for-owner" && outcome !== "needs-owner-review") return "stopped";
-  if (
-    outcome === "merged" ||
-    outcome === "landed" ||
-    data.merged === true ||
-    (typeof data.mergeSha === "string" && data.mergeSha.trim() !== "")
-  ) {
-    return "merged";
-  }
+  // Failures and partial landings override stale merge evidence.
+  if (STOPPED_OUTCOMES.has(outcome)) return "stopped";
+  const hasMergeSha = typeof data.mergeSha === "string" && data.mergeSha.trim() !== "";
+  if (outcome === "merged" || outcome === "landed" || data.merged === true || hasMergeSha) return "merged";
   return "completed";
 }
 
