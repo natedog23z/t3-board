@@ -5,6 +5,7 @@ import {
   encodeStages,
   endedStatus,
   extractLinks,
+  normalizeStatus,
   observationForEvent,
   observationsFromLabels,
   progressFromSteps,
@@ -67,6 +68,16 @@ describe("observationForEvent", () => {
 });
 
 describe("endedStatus", () => {
+  it("keeps legacy cards and unsuccessful outcomes terminal even with a SHA", () => {
+    expect(normalizeStatus("partial")).toBe("stopped");
+    expect(endedStatus({ outcome: "partial-land", mergeSha: "abc1234" })).toBe("stopped");
+  });
+
+  it("preserves run-epic owner handoffs", () => {
+    expect(endedStatus({ outcome: "ready-for-owner" })).toBe("completed");
+    expect(endedStatus({ outcome: "needs-owner-review" })).toBe("completed");
+  });
+
   it("derives merged / cancelled / stopped / completed", () => {
     expect(endedStatus({ outcome: "merged" })).toBe("merged");
     expect(endedStatus({ merged: true })).toBe("merged");

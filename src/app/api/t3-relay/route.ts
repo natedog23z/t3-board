@@ -26,9 +26,6 @@ export async function POST(request: Request) {
     return NextResponse.json({ ok: false, error: "body is not valid JSON" }, { status: 400 });
   }
 
-  const type = (payload as { type?: unknown } | null)?.type;
-  if (type === "relay.tick") return NextResponse.json({ ok: true, ignored: true });
-
   try {
     const results = await ingestEvent(getBoard(), payload);
     if (results.length === 1 && results[0]!.status === "invalid") {

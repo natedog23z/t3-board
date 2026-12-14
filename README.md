@@ -16,4 +16,4 @@ curl -X POST localhost:3000/api/dev/seed           # sample epics
 npm run typecheck && npm test && npm run build
 ```
 
-Deploy and wiring instructions are in [SETUP.md](./SETUP.md). The design is in [PLAN.md](./PLAN.md).
+Deploy and wiring instructions are in [SETUP.md](./SETUP.md).

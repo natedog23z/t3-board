@@ -3,7 +3,7 @@ import { createHmac } from "node:crypto";
 import { relayAuthHeaders, safeEqual, signBody, verifyRelayRequest } from "@/lib/webhook-auth";
 
 const secret = "s3cret-value-for-tests";
-const body = JSON.stringify({ source: "t3-relay", machine: "m", eventId: "e1", type: "relay.tick", timestamp: "2026-01-01T00:00:00Z", data: {} });
+const body = JSON.stringify({ source: "t3-relay", machine: "m", eventId: "e1", type: "relay.gap", timestamp: "2026-01-01T00:00:00Z", data: {} });
 const sig = (raw: string, key = secret) => `sha256=${createHmac("sha256", key).update(raw, "utf8").digest("hex")}`;
 
 describe("webhook auth", () => {

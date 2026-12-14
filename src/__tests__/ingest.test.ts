@@ -166,14 +166,14 @@ describe("ingest: channels, threads, batches", () => {
     expect((await rootOf("th-f1")).message.labels).toMatchObject({ status: "paused", blocker: "stalled: no_activity" });
   });
 
-  it("unwraps relay.batch in order and ignores relay.tick", async () => {
+  it("unwraps relay.batch in order and ignores unknown meta events", async () => {
     const results = await ingestEvent(
       team,
       ev("relay.batch", {
         events: [
           ev("workflow.run_started", { projectId: PROJECT, workflowRunId: "b1" }),
           ev("thread.run_settled", { projectId: PROJECT, workflowRunId: "b1", step: "plan-v1", outcome: "completed" }),
-          ev("relay.tick", {}),
+          ev("relay.unknown", { projectId: PROJECT, workflowRunId: "b1" }),
           { nope: true },
         ],
       }),

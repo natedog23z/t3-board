@@ -33,34 +33,18 @@ export function stagesFor(pipeline: Pipeline = "epic"): readonly Stage[] {
   return pipeline === "swarm" ? SWARM_STAGES : STAGES;
 }
 
-/**
- * `partial`: a SWARM wave published some slices but bounced others (`outcome: "partial-land"`).
- * Terminal like merged/completed, but amber: it needs a follow-up run.
- */
-export type EpicStatus = "running" | "paused" | "merged" | "completed" | "partial" | "stopped" | "cancelled";
-export const TERMINAL_STATUSES: readonly EpicStatus[] = ["merged", "completed", "partial", "stopped", "cancelled"];
+export type EpicStatus = "running" | "paused" | "merged" | "completed" | "stopped" | "cancelled";
+export const TERMINAL_STATUSES: readonly EpicStatus[] = ["merged", "completed", "stopped", "cancelled"];
 export const ACTIVE_STATUSES: readonly EpicStatus[] = ["running", "paused"];
 export const SHIPPED_STATUSES: readonly EpicStatus[] = ["merged", "completed"];
-/** Terminal but needing follow-up: listed under Active (and Shipped, since code did land). */
-export const ATTENTION_STATUSES: readonly EpicStatus[] = ["partial"];
 
 export function isTerminal(status: string | undefined): boolean {
   return TERMINAL_STATUSES.includes(status as EpicStatus);
 }
 
-/** Whether the Active tab / channel "active" counts include this status. */
-export function inActiveView(status: EpicStatus): boolean {
-  return ACTIVE_STATUSES.includes(status) || ATTENTION_STATUSES.includes(status);
-}
-
-/** Whether the Shipped tab includes this status (a partial land still published code). */
-export function inShippedView(status: EpicStatus): boolean {
-  return SHIPPED_STATUSES.includes(status) || ATTENTION_STATUSES.includes(status);
-}
-
 export function normalizeStatus(status: string | undefined): EpicStatus {
-  const all: EpicStatus[] = ["running", "paused", "merged", "completed", "partial", "stopped", "cancelled"];
-  return all.includes(status as EpicStatus) ? (status as EpicStatus) : "running";
+  if (status === "partial") return "stopped";
+  return [...ACTIVE_STATUSES, ...TERMINAL_STATUSES].find((s) => s === status) ?? "running";
 }
 
 export type StageState = "pending" | "active" | "completed" | "blocked" | "failed";
@@ -157,8 +141,6 @@ export function isPreflightCheck(step: string): boolean {
 }
 
 const SUCCESS_OUTCOMES = new Set(["completed", "complete", "success", "succeeded", "ok", "passed", "pass", "approved", "merged", "done", "landed", "published"]);
-/** Outcomes that are neither clean success nor failure: published, but with follow-up needed. */
-export const PARTIAL_OUTCOMES = new Set(["partial-land", "partial_land", "partial", "partially-landed"]);
 const FAILURE_OUTCOMES = new Set(["failed", "failure", "error", "errored", "rejected", "changes_requested", "interrupted", "aborted", "timeout", "timed_out"]);
 
 /** true for a successful outcome, false for a failed one, undefined when unknown or still going. */
@@ -176,13 +158,11 @@ export interface StepObservation {
   ok?: boolean;
 }
 
-/**
- * The status a workflow.run_ended event implies. SWARM: `landed` → merged (shipped, green),
- * `partial-land` → partial (terminal, amber) — checked first, since it may carry SHAs too.
- */
 export function endedStatus(data: { outcome?: unknown; merged?: unknown; mergeSha?: unknown }): EpicStatus {
   const outcome = typeof data.outcome === "string" ? data.outcome.trim().toLowerCase() : "";
-  if (PARTIAL_OUTCOMES.has(outcome)) return "partial";
+  if (outcome === "cancelled" || outcome === "canceled") return "cancelled";
+  // Owner handoffs are completed run-epic runs. Other non-success outcomes override stale SHAs.
+  if (outcome && !SUCCESS_OUTCOMES.has(outcome) && outcome !== "ready-for-owner" && outcome !== "needs-owner-review") return "stopped";
   if (
     outcome === "merged" ||
     outcome === "landed" ||
@@ -191,8 +171,6 @@ export function endedStatus(data: { outcome?: unknown; merged?: unknown; mergeSh
   ) {
     return "merged";
   }
-  if (outcome === "cancelled" || outcome === "canceled") return "cancelled";
-  if (["stopped", "failed", "error", "aborted"].includes(outcome)) return "stopped";
   return "completed";
 }
 
@@ -284,7 +262,7 @@ export function observationForEvent(
 
   if (type === "workflow.run_ended") {
     const status = endedStatus(data);
-    if (status === "merged" || status === "completed" || status === "partial") return { stage: finalStage, ok: true };
+    if (status === "merged" || status === "completed") return { stage: finalStage, ok: true };
     const stage = stageForStep(stepName, pipeline);
     return stage ? { stage, ok: false } : null;
   }
@@ -326,12 +304,6 @@ export function deriveProgress(
   if (status === "merged" || status === "completed") {
     return order.map((stage) => make(stage, "completed"));
   }
-  if (status === "partial") {
-    // Published, but some work bounced: everything done except the final stage, which stays
-    // amber (blocked) so the run reads as "landed with follow-up", never all-green.
-    return order.map((stage, i) => make(stage, i === order.length - 1 ? "blocked" : "completed"));
-  }
-
   const last = observations[observations.length - 1];
   if (!last) {
     // Nothing observed yet: the first stage is where the epic is.

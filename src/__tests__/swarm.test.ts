@@ -19,9 +19,6 @@ import {
   encodeStages,
   endedStatus,
   extractLinks,
-  inActiveView,
-  inShippedView,
-  isTerminal,
   observationsFromLabels,
   progressFromSteps,
   stageForStep,
@@ -213,12 +210,10 @@ describe("F4: messages always fit Vercel Board's 10,000-char cap", () => {
         "workflow.run_ended",
         {
           ...wave,
-          outcome: "partial-land",
-          summary: "Wave published 1 of 2 slices; slice-b bounced (verify-fail after repair).",
+          outcome: "landed",
+          goalVerified: true,
           publishedSha: PUBLISHED,
           compareUrl: COMPARE,
-          bouncedSlices: [{ slug: "slice-b", reason: "verify-fail", verdict: "verify-fail" }],
-          landedSlices: [{ slug: "slice-a", commitSha: "a".repeat(40), attempts: 1 }],
           steps,
         },
         { minutes: 50 },
@@ -242,20 +237,20 @@ describe("F4: messages always fit Vercel Board's 10,000-char cap", () => {
 
     const root = await rootOf(`wf-${RUN}`);
     expect(root.message.labels).toMatchObject({
-      status: "partial",
+      status: "merged",
       workflow: "run-swarm",
       step: "file-followups",
       stage: "publish:1",
       stages: "plan:1,build:2,verify:1,qa:1,publish:1",
       sha: PUBLISHED,
     });
-    expect(root.message.labels.blocker).toMatch(/slice-b/);
+    expect(root.message.labels.blocker).toBeUndefined();
     expect(Object.keys(root.message.labels).length).toBeLessThanOrEqual(15);
 
     const summary = summarize(root.message, root.replies.length);
     expect(summary.pipeline).toBe("swarm");
     expect(summary.progress.map((p) => `${p.label}:${p.state}${p.rounds > 1 ? `x${p.rounds}` : ""}`).join(" ")).toBe(
-      "Plan:completed Build:completedx2 Verify:completed QA:completed Publish:blocked",
+      "Plan:completed Build:completedx2 Verify:completed QA:completed Publish:completed",
     );
 
     const detail = await getEpicDetail(team, root.message.id);
@@ -263,11 +258,10 @@ describe("F4: messages always fit Vercel Board's 10,000-char cap", () => {
     expect(detail!.publishedSha).toBe(PUBLISHED);
     expect(detail!.steps!.some((s) => s.name.startsWith("snapshot/"))).toBe(false);
     expect(detail!.steps!.map((s) => s.name)).toContain("land/slice-b/a1");
-    expect(detail!.timeline.at(-1)).toMatchObject({ type: "workflow.run_ended", outcome: "partial-land" });
+    expect(detail!.timeline.at(-1)).toMatchObject({ type: "workflow.run_ended", outcome: "landed" });
 
-    // Partial land is attention-worthy: listed under Active (and Shipped, since code landed).
-    expect((await listEpics(team, { status: "active" })).epics.map((e) => e.status)).toEqual(["partial"]);
-    expect((await listEpics(team, { status: "shipped" })).epics.map((e) => e.status)).toEqual(["partial"]);
+    expect((await listEpics(team, { status: "active" })).epics).toHaveLength(0);
+    expect((await listEpics(team, { status: "shipped" })).epics.map((e) => e.status)).toEqual(["merged"]);
   });
 
   it("caps an 80-step multi-slice wave with Unicode and a huge summary, keeping JSON valid", () => {
@@ -425,7 +419,7 @@ describe("F4: root dedup and duplicate recovery", () => {
 
     const end = ev(
       "workflow.run_ended",
-      { ...wave, outcome: "partial-land", publishedSha: PUBLISHED, compareUrl: COMPARE, bouncedSlices: [{ slug: "slice-b" }] },
+      { ...wave, outcome: "landed", publishedSha: PUBLISHED, compareUrl: COMPARE, goalVerified: true },
       { id: "end-1", minutes: 9 },
     );
     failNext = true;
@@ -437,13 +431,13 @@ describe("F4: root dedup and duplicate recovery", () => {
     const [retry] = await ingestEvent(flaky, end);
     expect(retry!.status).toBe("duplicate");
     root = await rootOf(`wf-${RUN}`);
-    expect(root.message.labels).toMatchObject({ status: "partial", sha: PUBLISHED, stages: "plan:1,build:2,publish:1", stage: "publish:1" });
-    expect(root.message.labels.blocker).toMatch(/slice-b/);
+    expect(root.message.labels).toMatchObject({ status: "merged", sha: PUBLISHED, stages: "plan:1,build:2,publish:1", stage: "publish:1" });
+    expect(root.message.labels.blocker).toBeUndefined();
     expect(root.replies.filter((m) => m.text.includes("Workflow ended"))).toHaveLength(1);
 
     // Further retries are no-ops.
     await ingestEvent(flaky, end);
-    expect((await rootOf(`wf-${RUN}`)).message.labels).toMatchObject({ status: "partial", stages: "plan:1,build:2,publish:1" });
+    expect((await rootOf(`wf-${RUN}`)).message.labels).toMatchObject({ status: "merged", stages: "plan:1,build:2,publish:1" });
   });
 
   it("never re-increments run-epic rounds when a run_settled retry repairs labels", async () => {
@@ -602,6 +596,17 @@ describe("F10: SWARM stages (Plan → Build → Verify → QA → Publish)", () 
     expect((await rootOf("wf-pre")).message.labels.stages).toBeUndefined();
   });
 
+  it("renders all six run-epic v6 stages once without plan-v2", async () => {
+    const steps = ["plan-v1", "plan-review", "build", "qa", "ci", "ship"].map((name) => ({ name, status: "completed" }));
+    await ingestEvent(team, ev("workflow.state_synced", {
+      projectId: PROJECT, workflowRunId: "epic6", workflow: "run-epic", workflowStatus: "completed", steps,
+    }));
+    const root = await rootOf("wf-epic6");
+    expect(summarize(root.message, 0).progress.map((p) => `${p.label}:${p.state}:${p.rounds}`)).toEqual([
+      "Plan:completed:1", "Review:completed:1", "Build:completed:1", "QA:completed:1", "CI:completed:1", "Ship:completed:1",
+    ]);
+  });
+
   it("keeps run-epic snapshots and the six-stage bar unchanged", async () => {
     const epic = { projectId: PROJECT, workflowRunId: "epic2", workflow: "run-epic" };
     await ingestEvent(
@@ -627,21 +632,12 @@ describe("F10: SWARM stages (Plan → Build → Verify → QA → Publish)", () 
 });
 
 /* ------------------------------------------------------------------------------------------ */
-/* F10: partial-land and landed outcomes                                                       */
+/* F10: SWARM outcomes                                                                       */
 /* ------------------------------------------------------------------------------------------ */
 
 describe("F10: SWARM outcomes", () => {
   it("maps outcomes to statuses", () => {
-    expect(endedStatus({ outcome: "partial-land" })).toBe("partial");
-    expect(endedStatus({ outcome: "partial-land", mergeSha: "abc1234" })).toBe("partial");
     expect(endedStatus({ outcome: "landed" })).toBe("merged");
-    expect(isTerminal("partial")).toBe(true);
-    expect(inActiveView("partial")).toBe(true);
-    expect(inShippedView("partial")).toBe(true);
-    expect(inActiveView("merged")).toBe(false);
-    expect(swarmStates(deriveProgress([], "partial", "swarm"))).toBe(
-      "plan:completed build:completed verify:completed qa:completed publish:blocked",
-    );
     expect(extractLinks({ publishedSha: PUBLISHED.toUpperCase(), headSha: "abcdef1", compareUrl: COMPARE })).toMatchObject({
       sha: PUBLISHED,
       publishedSha: PUBLISHED,
@@ -649,29 +645,39 @@ describe("F10: SWARM outcomes", () => {
     });
   });
 
-  it("partial-land from run_ended is terminal and locked against late events", async () => {
+  it("a failed wave is terminal and locked against late events", async () => {
     await ingestEvent(team, ev("workflow.run_started", wave, { minutes: 0 }));
-    await ingestEvent(team, ev("workflow.run_ended", { ...wave, outcome: "partial-land", publishedSha: PUBLISHED, reason: "slice-b bounced twice" }, { minutes: 10 }));
+    await ingestEvent(team, ev("workflow.run_ended", { ...wave, outcome: "failed", reason: "verification failed" }, { minutes: 10 }));
     let labels = (await rootOf(`wf-${RUN}`)).message.labels;
-    expect(labels).toMatchObject({ status: "partial", sha: PUBLISHED, blocker: "slice-b bounced twice" });
+    expect(labels).toMatchObject({ status: "stopped", blocker: "verification failed" });
 
     await ingestEvent(team, ev("workflow.run_paused", { ...wave, reason: "late pause" }, { minutes: 20 }));
     await ingestEvent(team, ev("thread.run_settled", { ...wave, step: "work/slice-c/a1", outcome: "completed" }, { minutes: 21 }));
     await ingestEvent(team, ev("workflow.state_synced", { ...wave, workflowStatus: "running" }, { minutes: 22 }));
     labels = (await rootOf(`wf-${RUN}`)).message.labels;
-    expect(labels.status).toBe("partial");
+    expect(labels.status).toBe("stopped");
   });
 
-  it("partial-land from state_synced, and refining an earlier generic completed", async () => {
-    await ingestEvent(team, ev("workflow.state_synced", { ...wave, workflowStatus: "completed", outcome: "partial-land", publishedSha: PUBLISHED }, { minutes: 5 }));
-    expect((await rootOf(`wf-${RUN}`)).message.labels).toMatchObject({ status: "partial", sha: PUBLISHED });
+  it("landed from state_synced, and refining an earlier generic completed", async () => {
+    await ingestEvent(team, ev("workflow.state_synced", { ...wave, workflowStatus: "completed", outcome: "landed", publishedSha: PUBLISHED }, { minutes: 5 }));
+    expect((await rootOf(`wf-${RUN}`)).message.labels).toMatchObject({ status: "merged", sha: PUBLISHED });
 
     const other = { ...wave, workflowRunId: "run_b" };
     await ingestEvent(team, ev("workflow.state_synced", { ...other, workflowStatus: "completed" }, { minutes: 9 }));
     expect((await rootOf("wf-run_b")).message.labels.status).toBe("completed");
     // The run_ended (older timestamp, delivered late) carries the real outcome.
-    await ingestEvent(team, ev("workflow.run_ended", { ...other, outcome: "partial-land" }, { minutes: 8 }));
-    expect((await rootOf("wf-run_b")).message.labels.status).toBe("partial");
+    await ingestEvent(team, ev("workflow.run_ended", { ...other, outcome: "landed" }, { minutes: 8 }));
+    expect((await rootOf("wf-run_b")).message.labels.status).toBe("merged");
+  });
+
+  it("merges a verified run-swarm v3 completion with only the published SHA", async () => {
+    await ingestEvent(team, ev("workflow.run_started", wave, { minutes: 0 }));
+    await ingestEvent(team, ev("workflow.run_ended", {
+      ...wave, goalVerified: true, outcome: "landed", publishedSha: PUBLISHED,
+    }, { minutes: 10 }));
+    const root = await rootOf(`wf-${RUN}`);
+    expect(summarize(root.message, root.replies.length)).toMatchObject({ status: "merged", sha: PUBLISHED });
+    expect(root.message.labels.blocker).toBeUndefined();
   });
 
   it("landed ships green with the published SHA", async () => {
@@ -723,12 +729,12 @@ describe("F10: SWARM outcomes", () => {
     expect(detectPipeline({ workflow: "run-epic", step: "file-followups", steps: [{ name: "plan-v1" }, { name: "file-followups" }] })).toBe("epic");
     expect(detectPipeline({ step: "file-followups" })).toBe("epic");
 
-    // 4. Newer generic run_ended must not overwrite partial or clear its blocker; older snapshot must not reopen paused or erase stages.
+    // 4. Newer generic run_ended must not overwrite stopped or clear its blocker; older snapshot must not reopen paused or erase stages.
     const pRun = { ...wave, workflowRunId: "run_lock" };
     await ingestEvent(team, ev("workflow.run_started", pRun, { minutes: 0 }));
-    await ingestEvent(team, ev("workflow.run_ended", { ...pRun, outcome: "partial-land", reason: "slice-b bounced" }, { minutes: 10 }));
+    await ingestEvent(team, ev("workflow.run_ended", { ...pRun, outcome: "failed", reason: "verification failed" }, { minutes: 10 }));
     await ingestEvent(team, ev("workflow.run_ended", { ...pRun, outcome: "completed" }, { minutes: 12 }));
-    expect((await rootOf("wf-run_lock")).message.labels).toMatchObject({ status: "partial", blocker: "slice-b bounced" });
+    expect((await rootOf("wf-run_lock")).message.labels).toMatchObject({ status: "stopped", blocker: "verification failed" });
 
     const sRun = { ...wave, workflowRunId: "run_replay_order" };
     await ingestEvent(team, ev("workflow.state_synced", { ...sRun, workflowStatus: "running", steps: [{ name: "plan-wave", status: "completed" }, { name: "work/a/a1", status: "completed" }, { name: "wave-qa-r1", status: "running" }] }, { minutes: 10 }));

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { endedStatus } from "@/lib/steps";
 import { clockTime, formatDuration, formatModel, relativeTime, shortSha } from "@/lib/format";
 import type { EpicDetail, EpicSummary, StepRecord, TimelineEntry } from "@/lib/queries";
 import { CompareChip, PrChip, PreviewChip, ShaChip, WhereBadge } from "./Chips";
@@ -9,8 +10,8 @@ import { StepProgressBar } from "./StepProgressBar";
 
 function entryTone(entry: TimelineEntry): string {
   if (entry.type === "workflow.run_ended") {
-    if (entry.outcome && /^partial/i.test(entry.outcome)) return "bg-pause";
-    return entry.mergeSha || entry.outcome === "merged" || entry.outcome === "landed" ? "bg-ship" : entry.ok === false ? "bg-stop" : "bg-done";
+    const status = endedStatus(entry);
+    return status === "merged" ? "bg-ship" : status === "completed" ? "bg-done" : "bg-stop";
   }
   if (entry.type === "workflow.needs_input" || entry.type === "workflow.run_paused" || entry.type === "relay.stall" || entry.type === "thread.needs_input") return "bg-pause";
   if (entry.ok === false) return "bg-stop";
@@ -202,14 +203,6 @@ export function EpicDetailSheet({
               <p className="mt-1 whitespace-pre-wrap break-words text-[13.5px] leading-relaxed text-pause">{epic.blocker}</p>
             </div>
           )}
-          {epic?.status === "partial" && (
-            <div className="mt-3 rounded-xl bg-pause/8 p-3 ring-1 ring-inset ring-pause/40">
-              <div className="text-[10px] font-semibold uppercase tracking-[0.1em] text-pause">Partially landed · needs follow-up</div>
-              <p className="mt-1 whitespace-pre-wrap break-words text-[13.5px] leading-relaxed text-pause">
-                {epic.blocker ?? "Some slices bounced; re-run them in a follow-up wave."}
-              </p>
-            </div>
-          )}
           {(epic?.status === "stopped" || epic?.status === "cancelled") && epic.blocker && (
             <div className="mt-3 rounded-xl bg-stop/8 p-3 text-[13.5px] text-stop ring-1 ring-inset ring-stop/25">{epic.blocker}</div>
           )}
@@ -219,7 +212,7 @@ export function EpicDetailSheet({
               {epic.pr && <PrChip href={epic.pr} number={epic.prNumber} />}
               {epic.preview && <PreviewChip href={epic.preview} />}
               {detail?.compare && <CompareChip href={detail.compare} />}
-              {epic.sha && <ShaChip sha={epic.sha} merged={epic.status === "merged" || epic.status === "partial"} />}
+              {epic.sha && <ShaChip sha={epic.sha} merged={epic.status === "merged"} />}
             </div>
           )}
 
