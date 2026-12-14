@@ -58,7 +58,7 @@ export const WORKFLOW_EVENT_TYPES = [
 
 export const THREAD_EVENT_TYPES = ["thread.run_settled", "thread.needs_input", "pr.watch_wake"] as const;
 
-export const META_EVENT_TYPES = ["relay.stall", "relay.gap", "relay.tick", "relay.batch"] as const;
+export const META_EVENT_TYPES = ["relay.stall", "relay.gap", "relay.batch"] as const;
 
 function str(value: unknown): string | undefined {
   if (typeof value === "string") {

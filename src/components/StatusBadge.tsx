@@ -5,8 +5,6 @@ const STYLES: Record<EpicStatus, { label: string; cls: string; dot: string; puls
   paused: { label: "Blocked", cls: "text-pause bg-pause/10 ring-pause/30", dot: "bg-pause" },
   merged: { label: "Merged", cls: "text-ship bg-ship/10 ring-ship/30", dot: "bg-ship" },
   completed: { label: "Done", cls: "text-done bg-done/10 ring-done/25", dot: "bg-done" },
-  // SWARM partial-land: terminal (no pulse) but amber, with a stronger ring than "Blocked".
-  partial: { label: "Partial land", cls: "text-pause bg-pause/15 ring-pause/60", dot: "bg-pause" },
   stopped: { label: "Stopped", cls: "text-stop bg-stop/10 ring-stop/30", dot: "bg-stop" },
   cancelled: { label: "Cancelled", cls: "text-ink-300 bg-ink-700/40 ring-ink-500/40", dot: "bg-ink-400" },
 };

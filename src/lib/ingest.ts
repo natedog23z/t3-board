@@ -5,6 +5,7 @@ import { channelForProject, defaultChannel, sanitizeChannel } from "./config";
 import {
   dataString,
   InvalidRelayEvent,
+  META_EVENT_TYPES,
   parseRelayEvent,
   type RelayEvent,
   type RelayEventData,
@@ -19,9 +20,9 @@ import {
   extractLinks,
   isPreflightCheck,
   isTerminal,
+  normalizeStatus,
   observationForEvent,
   outcomeOk,
-  PARTIAL_OUTCOMES,
   progressFromSteps,
   STAGE_LABELS,
   stageForStep,
@@ -349,7 +350,7 @@ function headLine(event: RelayEvent): string {
   if (step) head.push(code(step));
   if (outcome) {
     const o = cut(outcome.replace(/\s+/g, " "), 120);
-    head.push(ok === true ? `✅ ${o}` : ok === false ? `❌ ${o}` : PARTIAL_OUTCOMES.has(outcome.toLowerCase()) ? `⚠️ ${o}` : o);
+    head.push(ok === true ? `✅ ${o}` : ok === false ? `❌ ${o}` : o);
   }
   if (event.type === "workflow.run_ended") head.push(`→ ${endedStatus(d)}`);
   return head.join(" · ");
@@ -509,26 +510,6 @@ function blockerFor(event: RelayEvent): string {
   );
 }
 
-/** Why a SWARM wave landed only partially (bounced slices), for the amber callout. */
-function partialBlocker(event: RelayEvent): string {
-  const d = event.data;
-  const bounced = Array.isArray(d.bouncedSlices) ? d.bouncedSlices : [];
-  const names = bounced
-    .map((b) => (typeof b === "string" ? b : b && typeof b === "object" ? (b as Record<string, unknown>).slug : undefined))
-    .filter((n): n is string => typeof n === "string" && n.trim() !== "");
-  const bouncedText = names.length
-    ? `${names.length} slice${names.length === 1 ? "" : "s"} bounced: ${names.join(", ")}`
-    : bounced.length
-      ? `${bounced.length} slice${bounced.length === 1 ? "" : "s"} bounced`
-      : undefined;
-  return (
-    labelValue(dataString(d, "reason")) ??
-    labelValue(bouncedText) ??
-    labelValue(dataString(d, "summary")) ??
-    "Partial land: some slices bounced; follow-up needed"
-  );
-}
-
 export interface RootPatch {
   set: Record<string, string>;
   unset: string[];
@@ -547,13 +528,13 @@ function statusFromWorkflowSync(d: RelayEventData): EpicStatus | undefined {
 
 /** A terminal status more specific than the generic `completed` fallback may replace it. */
 function upgradesCompleted(currentStatus: EpicStatus | undefined, next: EpicStatus | undefined): boolean {
-  return currentStatus === "completed" && (next === "merged" || next === "partial");
+  return currentStatus === "completed" && next === "merged";
 }
 
 /**
  * How one event changes a root's labels, given the labels it has now. Out-of-order safe:
  * `updated` holds the newest event timestamp seen, and status/step only move for events at or
- * after it. Terminal statuses (merged/completed/partial/stopped/cancelled) are never reverted on
+ * after it. Terminal statuses (merged/completed/stopped/cancelled) are never reverted on
  * epics except for authoritative v2 verification or refinement of generic completion.
  *
  * Always computed from the complete incoming event (before its stored markdown is compacted).
@@ -573,7 +554,7 @@ export function rootPatch(
   const isNewer = !current.updated || Date.parse(ts) >= Date.parse(current.updated);
   if (isNewer) set.updated = ts;
 
-  const currentStatus = current.status as EpicStatus | undefined;
+  const currentStatus = current.status ? normalizeStatus(current.status) : undefined;
   let status: EpicStatus | undefined;
 
   if (kind === "epic") {
@@ -616,7 +597,6 @@ export function rootPatch(
   }
   if (status && status !== currentStatus) set.status = status;
   if (status === "paused") set.blocker = terminalEvent ? pending : blockerFor(event);
-  else if (status === "partial") set.blocker = partialBlocker(event);
   else if (status === "stopped" || status === "cancelled") {
     const reason = d.goalVerified === false ? pending : labelValue(dataString(d, "reason"));
     if (reason) set.blocker = reason;
@@ -805,7 +785,9 @@ const ALERT_STATUSES = new Set(["paused", "stopped", "failed", "error"]);
 
 async function ingestOne(team: Board, event: RelayEvent, options: IngestOptions): Promise<IngestResult> {
   const base = { eventId: event.eventId, type: event.type };
-  if (event.type === "relay.tick") return { ...base, status: "ignored", reason: "heartbeat" };
+  if (event.type.startsWith("relay.") && !META_EVENT_TYPES.some((type) => type === event.type)) {
+    return { ...base, status: "ignored", reason: "unknown relay event" };
+  }
 
   const wfName = dataString(event.data, "workflow");
   const outcome = dataString(event.data, "outcome")?.toLowerCase();

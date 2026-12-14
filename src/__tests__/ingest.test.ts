@@ -41,6 +41,15 @@ afterEach(() => {
 });
 
 describe("ingest: workflow epics", () => {
+  it.each(["synced", "already-up-to-date"])("shows sync-upstream %s as completed in Shipped", async (outcome) => {
+    const wf = { projectId: PROJECT, workflowRunId: "sync1", workflow: "sync-upstream" };
+    await ingestEvent(team, ev("workflow.run_ended", { ...wf, outcome }));
+
+    expect((await rootOf("wf-sync1")).message.labels.status).toBe("completed");
+    const shipped = await listEpics(team, { status: "shipped" });
+    expect(shipped.epics).toMatchObject([{ workflow: "sync-upstream", status: "completed" }]);
+  });
+
   it("groups a whole lifecycle under one wf-<runId> root and tracks labels", async () => {
     const wf = { projectId: PROJECT, workflowRunId: "run1", workflow: "ship-feature" };
     const [started] = await ingestEvent(team, ev("workflow.run_started", { ...wf, title: "Power-ups" }));
@@ -166,14 +175,14 @@ describe("ingest: channels, threads, batches", () => {
     expect((await rootOf("th-f1")).message.labels).toMatchObject({ status: "paused", blocker: "stalled: no_activity" });
   });
 
-  it("unwraps relay.batch in order and ignores relay.tick", async () => {
+  it("unwraps relay.batch in order and ignores unknown meta events", async () => {
     const results = await ingestEvent(
       team,
       ev("relay.batch", {
         events: [
           ev("workflow.run_started", { projectId: PROJECT, workflowRunId: "b1" }),
           ev("thread.run_settled", { projectId: PROJECT, workflowRunId: "b1", step: "plan-v1", outcome: "completed" }),
-          ev("relay.tick", {}),
+          ev("relay.unknown", { projectId: PROJECT, workflowRunId: "b1" }),
           { nope: true },
         ],
       }),

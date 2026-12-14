@@ -7,8 +7,8 @@ import { StatusBadge } from "./StatusBadge";
 import { StepProgressBar } from "./StepProgressBar";
 
 export function EpicCard({ epic, now, onOpen, selected }: { epic: EpicSummary; now: number; onOpen: (id: string) => void; selected?: boolean }) {
-  const merged = epic.status === "merged" || epic.status === "partial";
-  const attention = epic.status === "paused" || epic.status === "partial";
+  const merged = epic.status === "merged";
+  const attention = epic.status === "paused";
   const modelLabel = formatModel(epic.model);
   const whereLabel = epic.where ?? (epic.machine ? (epic.machine === "mac-mini" ? "Mac mini" : epic.machine) : undefined);
   return (

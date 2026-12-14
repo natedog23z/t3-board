@@ -5,8 +5,8 @@ import {
   deriveProgress,
   detectPipeline,
   extractLinks,
-  inActiveView,
-  inShippedView,
+  ACTIVE_STATUSES,
+  SHIPPED_STATUSES,
   normalizeStatus,
   observationForEvent,
   observationsFromLabels,
@@ -158,8 +158,8 @@ export function summarize(message: MessageView, replies: number): EpicSummary {
 }
 
 export function matchesStatus(status: EpicStatus, filter: StatusFilter): boolean {
-  if (filter === "active") return inActiveView(status);
-  if (filter === "shipped") return inShippedView(status);
+  if (filter === "active") return ACTIVE_STATUSES.includes(status);
+  if (filter === "shipped") return SHIPPED_STATUSES.includes(status);
   return true;
 }
 
@@ -207,7 +207,7 @@ export async function listEpics(
   for (const epic of epics) {
     const entry = counts.get(epic.channel) ?? { count: 0, active: 0 };
     entry.count += 1;
-    if (inActiveView(epic.status)) entry.active += 1;
+    if (ACTIVE_STATUSES.includes(epic.status)) entry.active += 1;
     counts.set(epic.channel, entry);
   }
 
