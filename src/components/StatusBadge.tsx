@@ -11,6 +11,7 @@ const STYLES: Record<EpicStatus, { label: string; cls: string; dot: string; puls
 
 /** SWARM waves land on trunk without a PR: a shipped wave reads "Landed", not "Merged". */
 export function statusLabel(status: EpicStatus, workflow?: string): string {
+  if (status === "paused" && workflow === "run-mission") return "Paused";
   if (status === "merged" && detectPipeline({ workflow }) === "swarm") return "Landed";
   return STYLES[status].label;
 }

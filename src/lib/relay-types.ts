@@ -19,6 +19,15 @@ export interface RelayEventData {
   workflowRunId?: string;
   parentWorkflowRunId?: string;
   workflow?: string;
+  missionId?: string;
+  missionPhase?: string;
+  missionRevision?: number;
+  missionWave?: number;
+  missionMaxWaves?: number;
+  vmCreatesLeft?: number;
+  vmMinutesLeft?: number;
+  steeringRevision?: number;
+  missionSha?: string;
   title?: string;
   step?: string;
   phase?: string;
