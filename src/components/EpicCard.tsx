@@ -4,6 +4,7 @@ import { formatModel, relativeTime } from "@/lib/format";
 import type { EpicSummary } from "@/lib/queries";
 import { PrChip, PreviewChip, ShaChip, WhereBadge } from "./Chips";
 import { StatusBadge } from "./StatusBadge";
+import { MissionProgress } from "./MissionProgress";
 import { StepProgressBar } from "./StepProgressBar";
 
 export function EpicCard({ epic, now, onOpen, selected }: { epic: EpicSummary; now: number; onOpen: (id: string) => void; selected?: boolean }) {
@@ -67,7 +68,7 @@ export function EpicCard({ epic, now, onOpen, selected }: { epic: EpicSummary; n
       )}
       {epic.kind === "epic" && (
         <div className="pointer-events-none relative mt-3.5">
-          <StepProgressBar progress={epic.progress} />
+          {epic.workflow === "run-mission" ? <MissionProgress epic={epic} /> : <StepProgressBar progress={epic.progress} />}
         </div>
       )}
 

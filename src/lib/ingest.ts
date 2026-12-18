@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { BoardError, type Board, type MessageView } from "@vercel/board";
+import { missionPatch, publicMissionEvent } from "./mission";
 import { getWriter } from "./board";
 import { channelForProject, defaultChannel, sanitizeChannel } from "./config";
 import {
@@ -352,7 +353,7 @@ function headLine(event: RelayEvent): string {
     const o = cut(outcome.replace(/\s+/g, " "), 120);
     head.push(ok === true ? `✅ ${o}` : ok === false ? `❌ ${o}` : o);
   }
-  if (event.type === "workflow.run_ended") head.push(`→ ${endedStatus(d)}`);
+  if (event.type === "workflow.run_ended" && d.workflow !== "run-mission") head.push(`→ ${endedStatus(d)}`);
   return head.join(" · ");
 }
 
@@ -547,6 +548,13 @@ export function rootPatch(
   kind: "epic" | "thread",
   context?: { rootChannel?: string; targetChannel?: string; replay?: boolean },
 ): RootPatch {
+  if (kind === "epic" && (current.workflow === "run-mission" || event.data.workflow === "run-mission")) {
+    const patch = missionPatch(current, event);
+    if (context?.targetChannel && context.targetChannel !== context.rootChannel && context.targetChannel !== defaultChannel() && !current.chan) {
+      patch.set.chan = context.targetChannel;
+    }
+    return patch;
+  }
   const set: Record<string, string> = {};
   const unset: string[] = [];
   const d = event.data;
@@ -790,6 +798,10 @@ async function ingestOne(team: Board, event: RelayEvent, options: IngestOptions)
   }
 
   const wfName = dataString(event.data, "workflow");
+  if (wfName && ["mission-control", "mission-wave", "mission-reconcile"].includes(wfName)) {
+    return { ...base, status: "ignored", reason: "internal Mission workflow" };
+  }
+  if (wfName === "run-mission") event = publicMissionEvent(event);
   const outcome = dataString(event.data, "outcome")?.toLowerCase();
   const wfStatus = dataString(event.data, "workflowStatus")?.toLowerCase();
   if (wfName && QUIET_WORKFLOWS.has(wfName)) {
@@ -815,11 +827,7 @@ async function ingestOne(team: Board, event: RelayEvent, options: IngestOptions)
     // blocker, step — in replay mode, which never re-increments thread.run_settled rounds.
     const rootId = already.re ?? already.id;
     const rootMsg = already.re ? await findPosted(writer, group.rootKey) : already;
-    if (rootMsg) {
-      const current = await freshLabels(writer, rootMsg);
-      const patch = rootPatch(current, event, group.kind, { rootChannel: rootMsg.channel, targetChannel: group.channel, replay: true });
-      await applyPatch(writer, rootId, patch);
-    }
+    if (rootMsg) await patchRoot(writer, rootMsg, event, group, true);
     return { ...base, status: "duplicate", channel: already.channel, rootKey: group.rootKey, rootId, messageId: already.id };
   }
 
@@ -843,20 +851,30 @@ async function ingestOne(team: Board, event: RelayEvent, options: IngestOptions)
     return { ...base, status: "duplicate", channel: root.channel, rootKey: group.rootKey, rootId: root.id, messageId: root.id };
   }
 
-  // The label patch comes from the complete event, before eventMarkdown compacts what's stored.
-  const current = await freshLabels(writer, root);
-  const patch = rootPatch(current, event, group.kind, { rootChannel: root.channel, targetChannel: group.channel });
   const reply = await writer.reply(root.id, { text: eventMarkdown(event), id: evtKey });
-  await applyPatch(writer, root.id, patch);
+  await patchRoot(writer, root, event, group, false);
   return { ...base, status: "appended", channel: root.channel, rootKey: group.rootKey, rootId: root.id, messageId: reply.id };
 }
 
-async function applyPatch(writer: Board, rootId: string, patch: RootPatch): Promise<void> {
-  if (Object.keys(patch.set).length === 0 && patch.unset.length === 0) return;
-  await writer.label(rootId, {
-    ...(Object.keys(patch.set).length ? { set: patch.set } : {}),
-    ...(patch.unset.length ? { unset: patch.unset } : {}),
-  });
+// Snapshot delivery and terminal events may race across serverless requests.
+// Re-evaluate Mission revisions against fresh labels if another writer committed first.
+async function patchRoot(writer: Board, root: MessageView, event: RelayEvent, group: Grouping, replay: boolean) {
+  for (let attempt = 0; ; attempt++) {
+    const current = await freshLabels(writer, root);
+    const patch = rootPatch(current, event, group.kind, { rootChannel: root.channel, targetChannel: group.channel, replay });
+    if (!Object.keys(patch.set).length && !patch.unset.length) return;
+    const mission = event.data.workflow === "run-mission";
+    try {
+      await writer.label(root.id, {
+        ...(Object.keys(patch.set).length ? { set: patch.set } : {}),
+        ...(patch.unset.length ? { unset: patch.unset } : {}),
+        ...(mission ? { if: { mission: current.mission ?? null, status: current.status ?? null, updated: current.updated ?? null } } : {}),
+      });
+      return;
+    } catch (error) {
+      if (!mission || attempt >= 3 || !(error instanceof BoardError) || error.code !== "label_conflict") throw error;
+    }
+  }
 }
 
 /**

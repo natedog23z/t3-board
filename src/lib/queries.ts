@@ -1,4 +1,5 @@
 import type { Board, ChannelView, MessageView, ThreadSummaryView } from "@vercel/board";
+import { readMission, type Mission } from "./mission";
 import { EVENT_FENCE, ROOT_FENCE, eventTitle, parseFence } from "./ingest";
 import {
   decodeExec,
@@ -32,6 +33,7 @@ export interface EpicSummary {
   /** Which stage pipeline `progress` follows (run-epic's six stages or a SWARM wave's five). */
   pipeline: Pipeline;
   goalProgress?: string;
+  mission?: Mission;
   workflow?: string;
   runId?: string;
   threadId?: string;
@@ -137,6 +139,7 @@ export function summarize(message: MessageView, replies: number): EpicSummary {
     pipeline,
     workflow: l.workflow,
     goalProgress: l.goal,
+    mission: readMission(l),
     runId: l.run,
     threadId: l.thread,
     step: l.step,
@@ -248,7 +251,7 @@ export function timelineEntry(message: MessageView): TimelineEntry | null {
     step: str(data.step) ?? str(data.phase),
     stage: obs?.stage,
     outcome,
-    ok: outcomeOk(outcome),
+    ok: data.workflow === "run-mission" && outcome ? outcome === "complete" : outcomeOk(outcome),
     summary: str(data.summary) ?? str(data.message),
     reason: str(data.reason),
     pr: links.pr,

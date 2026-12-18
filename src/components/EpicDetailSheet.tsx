@@ -6,10 +6,12 @@ import { clockTime, formatDuration, formatModel, relativeTime, shortSha } from "
 import type { EpicDetail, EpicSummary, StepRecord, TimelineEntry } from "@/lib/queries";
 import { CompareChip, PrChip, PreviewChip, ShaChip, WhereBadge } from "./Chips";
 import { StatusBadge } from "./StatusBadge";
+import { MissionProgress } from "./MissionProgress";
 import { StepProgressBar } from "./StepProgressBar";
 
 function entryTone(entry: TimelineEntry): string {
   if (entry.type === "workflow.run_ended") {
+    if (entry.ok === false) return "bg-stop";
     const status = endedStatus(entry);
     return status === "merged" ? "bg-ship" : status === "completed" ? "bg-done" : "bg-stop";
   }
@@ -158,7 +160,7 @@ export function EpicDetailSheet({
     };
   }, [onClose]);
 
-  const epic = detail ?? summary;
+  const epic = summary?.mission && summary.mission.revision > (detail?.mission?.revision ?? -1) ? summary : detail ?? summary;
 
   return (
     <div className="fixed inset-0 z-50" role="dialog" aria-modal="true" aria-label={epic?.title ?? "Epic details"}>
@@ -193,13 +195,13 @@ export function EpicDetailSheet({
         <div className="flex-1 overflow-y-auto overscroll-contain px-5 pb-[max(1.5rem,env(safe-area-inset-bottom))] pt-4">
           {epic && epic.kind === "epic" && (
             <div className="rounded-xl border border-ink-800 bg-ink-950/50 p-3.5">
-              <StepProgressBar progress={epic.progress} size="lg" />
+              {epic.workflow === "run-mission" ? <MissionProgress epic={epic} detail /> : <StepProgressBar progress={epic.progress} size="lg" />}
             </div>
           )}
 
           {epic?.status === "paused" && epic.blocker && (
             <div className="mt-3 rounded-xl bg-pause/8 p-3 ring-1 ring-inset ring-pause/25">
-              <div className="text-[10px] font-semibold uppercase tracking-[0.1em] text-pause">Blocked</div>
+              <div className="text-[10px] font-semibold uppercase tracking-[0.1em] text-pause">{epic.workflow === "run-mission" ? "Paused" : "Blocked"}</div>
               <p className="mt-1 whitespace-pre-wrap break-words text-[13.5px] leading-relaxed text-pause">{epic.blocker}</p>
             </div>
           )}
@@ -236,7 +238,7 @@ export function EpicDetailSheet({
               {epic.sha ? (
                 <Meta
                   label={
-                    detail?.publishedSha && detail.publishedSha === epic.sha
+                    epic.mission || (detail?.publishedSha && detail.publishedSha === epic.sha)
                       ? "Published SHA"
                       : epic.status === "merged"
                         ? "Merge SHA"
