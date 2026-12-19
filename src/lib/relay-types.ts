@@ -28,6 +28,7 @@ export interface RelayEventData {
   vmMinutesLeft?: number;
   steeringRevision?: number;
   missionSha?: string;
+  native?: string;
   title?: string;
   step?: string;
   phase?: string;

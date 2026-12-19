@@ -10,7 +10,12 @@ const actions = { pause: "Pause", resume: "Resume", steer: "Steer", stop: "Stop"
 export function MissionProgress({ epic, detail = false }: { epic: EpicSummary; detail?: boolean }) {
   const m = epic.mission;
   if (!m) return <p className="text-xs text-ink-400">Waiting for Mission progress…</p>;
-  const controls = detail && m.repo && !isTerminal(epic.status) &&
+  const [role, used, reserved, recovery, evidence, active] = m.native?.split("/") ?? [];
+  const models: Record<string, string> = {
+    plan: "Planning · Neon High", code: "Coding · Opus 5.5 High", hill: "Hill climb · Astra 6.3 Persistent",
+    qa: "Review · Astra 6.3 High", idle: "Coordinator · Astra 6.3 Persistent",
+  };
+  const controls = !m.native && detail && m.repo && !isTerminal(epic.status) &&
     (epic.status === "running" || m.phase === "paused") &&
     ["deciding", "running", "paused", "final-qa"].includes(m.phase);
   const segments = Math.min(24, m.maxWaves);
@@ -18,7 +23,7 @@ export function MissionProgress({ epic, detail = false }: { epic: EpicSummary; d
   return (
     <section aria-label="Mission progress" className="text-xs tabular-nums text-ink-300">
       <div className="flex flex-wrap items-baseline justify-between gap-1">
-        <span className="font-medium text-ink-100">Wave {m.wave} of {m.maxWaves}</span>
+        <span className="font-medium text-ink-100">{m.native ? "Attempt" : "Wave"} {m.wave} of {m.maxWaves}</span>
         <span>{m.vmCreatesLeft} VMs · {m.vmMinutesLeft} min left</span>
       </div>
       <div className="mt-2 flex gap-1" aria-hidden>
@@ -26,6 +31,15 @@ export function MissionProgress({ epic, detail = false }: { epic: EpicSummary; d
           <span key={index} className={`h-1.5 flex-1 rounded-full ${index < filled ? "bg-run" : "bg-ink-700"}`} />
         ))}
       </div>
+      {m.native && (
+        <div className="mt-3 space-y-1">
+          <p className="text-ink-100">{models[role]}{Number(active) > 1 && ` · ${active} active`}</p>
+          <p>{used} min used · {reserved} min reserved</p>
+          {epic.sha && <p>Candidate <code>{epic.sha.slice(0, 8)}</code> · {evidence === "1" ? "Evidence in T3" : "Evidence pending"}</p>}
+          {recovery !== "none" && <p>Recovery · {recovery}</p>}
+          {detail && !isTerminal(epic.status) && <p>Pause, steer or stop in the T3 parent conversation.</p>}
+        </div>
+      )}
       {detail && (
         <div className="mt-3 flex flex-wrap justify-between gap-1.5">
           <span>Revision {m.revision}</span>

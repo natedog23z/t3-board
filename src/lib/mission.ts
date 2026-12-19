@@ -16,6 +16,7 @@ const phases = {
 } as const;
 
 export interface Mission {
+  native?: string;
   id: string;
   repo?: string;
   phase: keyof typeof phases;
@@ -37,7 +38,8 @@ function snapshot(d: RelayEventData): Mission | undefined {
     missionMaxWaves: maxWaves, vmCreatesLeft, vmMinutesLeft, steeringRevision } = d;
   if (!slug(id) || !phaseName(phase) || !count(revision) || !count(wave) || !count(maxWaves) ||
     !maxWaves || wave > maxWaves || !count(vmCreatesLeft) || !count(vmMinutesLeft) || !count(steeringRevision)) return;
-  return { id, phase, revision, wave, maxWaves, vmCreatesLeft, vmMinutesLeft, steeringRevision,
+  const native = typeof d.native === "string" && /^(plan|code|hill|qa|idle)\/\d{1,6}\/\d{1,6}\/(none|cleanup|blocked|wake|retry|failed)\/[01]\/\d$/.test(d.native) ? d.native : undefined;
+  return { native, id, phase, revision, wave, maxWaves, vmCreatesLeft, vmMinutesLeft, steeringRevision,
     repo: repoName(d.repo) ? d.repo : undefined };
 }
 
@@ -55,6 +57,7 @@ export function publicMissionEvent(event: RelayEvent): RelayEvent {
   }
   const m = snapshot(d);
   if (m) {
+    if (m.native) data.native = m.native;
     data.missionRevision = m.revision;
     data.missionPhase = m.phase;
     data.missionWave = m.wave;
@@ -63,7 +66,7 @@ export function publicMissionEvent(event: RelayEvent): RelayEvent {
     data.vmCreatesLeft = m.vmCreatesLeft;
     data.steeringRevision = m.steeringRevision;
     data.step = phases[m.phase];
-    data.summary = `Wave ${m.wave} of ${m.maxWaves} · Revision ${m.revision}`;
+    data.summary = `${m.native ? "Attempt" : "Wave"} ${m.wave} of ${m.maxWaves} · Revision ${m.revision}`;
     if (typeof d.missionSha === "string" && /^[a-f0-9]{40}$/.test(d.missionSha)) data.missionSha = d.missionSha;
   }
   if (typeof d.outcome === "string" && ["complete", "incomplete", "blocked", "cancelled"].includes(d.outcome)) data.outcome = d.outcome;
@@ -78,7 +81,7 @@ export function readMission(labels: Record<string, string>): Mission | undefined
   if (labels.workflow !== "run-mission" || !labels.mission) return;
   const [missionRevision, missionWave, missionMaxWaves, vmCreatesLeft, vmMinutesLeft, steeringRevision] =
     labels.mission.split("/").map(Number);
-  return snapshot({ missionId: labels.mid, missionPhase: labels.mphase, repo: labels.repo,
+  return snapshot({ native: labels.mission.split("/").slice(6).join("/"), missionId: labels.mid, missionPhase: labels.mphase, repo: labels.repo,
     missionRevision, missionWave, missionMaxWaves, vmCreatesLeft, vmMinutesLeft, steeringRevision });
 }
 
@@ -104,8 +107,9 @@ export function missionPatch(current: Record<string, string>, event: RelayEvent)
   }
   if (next) {
     set.mission = [next.revision, next.wave, next.maxWaves, next.vmCreatesLeft, next.vmMinutesLeft, next.steeringRevision].join("/");
+    if (next.native) set.mission += "/" + next.native;
     set.mphase = next.phase;
-    set.step = phases[next.phase];
+    set.step = next.native && next.phase === "running" ? "Working in T3" : phases[next.phase];
     if (typeof d.missionSha === "string" && /^[a-f0-9]{40}$/.test(d.missionSha)) set.sha = d.missionSha;
   }
   let status: EpicStatus = "running";
@@ -132,7 +136,7 @@ export function missionPatch(current: Record<string, string>, event: RelayEvent)
 export type MissionAction = "pause" | "steer" | "resume" | "stop";
 
 export function controlRequest(m: Mission, action: MissionAction, requestId: string, text = "") {
-  if (!m.repo || (action === "steer" && (!text.trim() || text.length > 2000 || m.wave >= m.maxWaves))) return;
+  if (m.native || !m.repo || (action === "steer" && (!text.trim() || text.length > 2000 || m.wave >= m.maxWaves))) return;
   return { repo: m.repo, missionId: m.id, action, expectedRevision: m.revision, requestId,
     ...(action === "steer" ? { text: text.trim() } : {}) };
 }

@@ -22,3 +22,5 @@ npm run typecheck && npm test && npm run build
 ```
 
 Deploy and wiring instructions are in [SETUP.md](./SETUP.md).
+
+The optional Game Lab thread pilot uses a stable Mission group across parent changes. Its compact progress label adds role, used and reserved minutes, recovery state, evidence availability and active count. Only the authenticated T3 parent accepts steering. The dashboard never receives the underlying proof or a control token.
