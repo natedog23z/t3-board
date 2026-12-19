@@ -108,3 +108,14 @@ it("routes Mission syncs by explicit mapping, then repo, then default", async ()
     vi.unstubAllEnvs();
   }
 });
+
+it("preserves sanitized native telemetry and disables workflow controls", async () => {
+  const team = setup();
+  const native = "hill/3/12/retry/1/1";
+  const [root] = await ingestEvent(team, event(2, { native }));
+  const detail = await getEpicDetail(team, root.rootId!);
+  expect(detail?.mission?.native).toBe(native);
+  expect(controlRequest(detail!.mission!, "pause", "test")).toBeUndefined();
+  await ingestEvent(team, event(3, { native: "private capture" }));
+  expect(JSON.stringify(await team.thread(root.rootId!))).not.toContain("private capture");
+});
