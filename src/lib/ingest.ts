@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { BoardError, type Board, type MessageView } from "@vercel/board";
 import { missionPatch, publicMissionEvent } from "./mission";
 import { getWriter } from "./board";
-import { channelForProject, defaultChannel, sanitizeChannel } from "./config";
+import { channelForProject, defaultChannel, projectMap, sanitizeChannel } from "./config";
 import {
   dataString,
   InvalidRelayEvent,
@@ -196,7 +196,10 @@ function parseStepsSnapshot(d: RelayEventData): WorkflowStepSnapshot[] | null {
 function channelFromData(d: RelayEventData, options: IngestOptions): string {
   const projectId = dataString(d, "projectId");
   if (options.channelFor) return options.channelFor(projectId);
-  if (projectId) return channelForProject(projectId);
+  // Mission syncs include the validated repo even when the host project is new.
+  if (projectId && (d.workflow !== "run-mission" || Object.hasOwn(projectMap(), projectId.trim()))) {
+    return channelForProject(projectId);
+  }
   const repo = dataString(d, "repo");
   if (repo) {
     const repoName = repo.includes("/") ? repo.split("/").pop() : repo;

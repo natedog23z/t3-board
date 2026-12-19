@@ -1,6 +1,6 @@
 import { board } from "@vercel/board";
 import { local } from "@vercel/board/backend-local";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { ingestEvent } from "@/lib/ingest";
 import { getEpicDetail, listEpics } from "@/lib/queries";
 import { controlRequest } from "@/lib/mission";
@@ -84,4 +84,27 @@ it("does not let a concurrent older update overwrite a newer snapshot", async ()
   const [root] = await ingestEvent(team, event(1));
   await Promise.all([4, 3, 2].map((revision) => ingestEvent(team, event(revision))));
   expect((await getEpicDetail(team, root.rootId!))?.mission?.revision).toBe(4);
+});
+
+it("routes Mission syncs by explicit mapping, then repo, then default", async () => {
+  vi.stubEnv("T3_BOARD_PROJECT_MAP", JSON.stringify({ known: "custom", explicit: "general" }));
+  vi.stubEnv("T3_BOARD_DEFAULT_CHANNEL", "general");
+  try {
+    for (const [projectId, expected] of [
+      ["mcp:unknown", "game-lab"], [undefined, "game-lab"], ["known", "custom"], ["explicit", "general"],
+    ] as const) {
+      const team = setup();
+      const [result] = await ingestEvent(team, event(1, { projectId, repo: "acme/Game-Lab" }));
+      expect(result.channel).toBe(expected);
+      expect((await listEpics(team, { status: "active", channel: expected })).epics).toHaveLength(1);
+    }
+    const team = setup();
+    await ingestEvent(team, event(1, { projectId: "unknown", repo: "invalid" }));
+    expect((await listEpics(team, { status: "active", channel: "general" })).epics).toHaveLength(1);
+    await ingestEvent(team, event(2, { projectId: "unknown", repo: "acme/game-lab" }));
+    expect((await listEpics(team, { status: "active", channel: "game-lab" })).epics).toHaveLength(1);
+    expect((await listEpics(team, { status: "active", channel: "general" })).epics).toHaveLength(0);
+  } finally {
+    vi.unstubAllEnvs();
+  }
 });
