@@ -153,7 +153,7 @@ On Android Chrome, use ⋮ → **Add to Home screen** (or **Install app**).
 | --- | --- | --- |
 | `T3_RELAY_WEBHOOK_SECRET` | yes | Bearer token and HMAC key shared with `t3-relay`. If unset, ingest fails closed with `503`. |
 | `T3_BOARD_PROJECT_MAP` | recommended | JSON `projectId → channel`. |
-| `T3_BOARD_DEFAULT_CHANNEL` | no | Channel for unmapped projects (default `general`). |
+| `T3_BOARD_DEFAULT_CHANNEL` | no | Channel for unmapped projects (Mission uses the repo name first when available, default `general`). |
 | `T3_BOARD_PASSCODE` | no | Gates `/`, `/inspect` and `/api/epics*` with a signed HttpOnly cookie (30 days). |
 | `BOARD_NAME` | no | A named team board instead of the default. |
 | `BOARD_LOCAL`, `BOARD_LOCAL_DIR`, `BOARD_LOCAL_MEMORY` | dev only | Local SQLite or in-memory board. |
