@@ -12,6 +12,7 @@ const phases = {
   incomplete: "Goal incomplete",
   complete: "Goal verified",
   cancelled: "Cancelled",
+  "stopped-with-progress": "Stopped with progress",
   "cleanup-pending": "Cleanup pending",
 } as const;
 
@@ -69,7 +70,7 @@ export function publicMissionEvent(event: RelayEvent): RelayEvent {
     data.summary = `${m.native ? "Attempt" : "Wave"} ${m.wave} of ${m.maxWaves} · Revision ${m.revision}`;
     if (typeof d.missionSha === "string" && /^[a-f0-9]{40}$/.test(d.missionSha)) data.missionSha = d.missionSha;
   }
-  if (typeof d.outcome === "string" && ["complete", "incomplete", "blocked", "cancelled"].includes(d.outcome)) data.outcome = d.outcome;
+  if (typeof d.outcome === "string" && ["complete", "incomplete", "blocked", "cancelled", "stopped-with-progress"].includes(d.outcome)) data.outcome = d.outcome;
   if (typeof d.workflowStatus === "string" && /^(running|waiting|paused|completed|stopped|failed|cancelled)$/.test(d.workflowStatus)) {
     data.workflowStatus = d.workflowStatus;
   }
@@ -116,7 +117,10 @@ export function missionPatch(current: Record<string, string>, event: RelayEvent)
   if (d.workflowStatus === "cancelled" || d.outcome === "cancelled") status = "cancelled";
   else if (ended) {
     if (d.outcome === "complete" && next?.phase === "complete" && set.sha && d.workflowStatus === "completed") status = "completed";
-    else if (d.outcome === "blocked" || d.outcome === "incomplete" || ["failed", "stopped"].includes(String(d.workflowStatus))) {
+    else if (next?.native && next.phase === "stopped-with-progress" && set.sha && d.workflowStatus === "stopped") {
+      status = "stopped";
+      set.blocker = "Candidate saved. Check the remaining criteria in T3 before publishing.";
+    } else if (d.outcome === "blocked" || d.outcome === "incomplete" || ["failed", "stopped"].includes(String(d.workflowStatus))) {
       status = "stopped";
       set.blocker = d.outcome === "incomplete" ? "Goal incomplete. Check the final review in T3." : "Mission blocked. Check the run in T3.";
     } else {

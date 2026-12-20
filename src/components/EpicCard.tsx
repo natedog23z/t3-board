@@ -26,7 +26,7 @@ export function EpicCard({ epic, now, onOpen, selected }: { epic: EpicSummary; n
       />
 
       <div className="pointer-events-none relative flex items-center gap-2">
-        <StatusBadge status={epic.status} workflow={epic.workflow} />
+        <StatusBadge saved={epic.mission?.phase === "stopped-with-progress" && !!epic.sha} status={epic.status} workflow={epic.workflow} />
         <span className="min-w-0 truncate rounded-md bg-ink-800 px-1.5 py-0.5 font-mono text-[11px] text-ink-300 ring-1 ring-inset ring-ink-700">
           {epic.channel}
         </span>
