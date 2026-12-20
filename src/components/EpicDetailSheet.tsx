@@ -174,7 +174,7 @@ export function EpicDetailSheet({
         <header className="flex items-start gap-3 border-b border-ink-800 px-5 pb-4 pt-3 md:pt-[max(1.25rem,env(safe-area-inset-top))]">
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2">
-              {epic && <StatusBadge status={epic.status} size="md" workflow={epic.workflow} />}
+              {epic && <StatusBadge saved={epic.mission?.phase === "stopped-with-progress" && !!epic.sha} status={epic.status} size="md" workflow={epic.workflow} />}
               {epic && <span className="rounded-md bg-ink-800 px-1.5 py-0.5 font-mono text-[11px] text-ink-300 ring-1 ring-inset ring-ink-700">{epic.channel}</span>}
             </div>
             <h2 className="mt-2 text-[18px] font-semibold leading-snug text-ink-100">{epic?.title ?? "Loading…"}</h2>

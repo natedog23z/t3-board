@@ -119,3 +119,13 @@ it("preserves sanitized native telemetry and disables workflow controls", async 
   await ingestEvent(team, event(3, { native: "private capture" }));
   expect(JSON.stringify(await team.thread(root.rootId!))).not.toContain("private capture");
 });
+
+it("shows a saved native candidate as stopped, never shipped, after a delayed replay", async () => {
+  const team = setup();
+  const [root] = await ingestEvent(team, event(5, { native: "idle/42/0/none/1/0", workflowStatus: "stopped",
+    missionPhase: "stopped-with-progress", outcome: "stopped-with-progress" }, "workflow.run_ended"));
+  await ingestEvent(team, event(4));
+  expect(await getEpicDetail(team, root.rootId!)).toMatchObject({
+    status: "stopped", sha, mission: { phase: "stopped-with-progress" }, blocker: expect.stringContaining("Candidate saved"),
+  });
+});
