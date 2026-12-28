@@ -1,9 +1,13 @@
 import { board } from "@vercel/board";
 import { local } from "@vercel/board/backend-local";
 import { expect, it, vi } from "vitest";
+import { getWriter } from "@/lib/board";
 import { ingestEvent } from "@/lib/ingest";
 import { getEpicDetail, listEpics } from "@/lib/queries";
-import { controlRequest } from "@/lib/mission";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { EpicCard } from "@/components/EpicCard";
+import { MissionProgress } from "@/components/MissionProgress";
 
 const setup = () => board({ backend: local({ memory: true }) });
 const sha = "a".repeat(40);
@@ -66,19 +70,6 @@ it("does not treat a bare workflow completion as a verified mission", async () =
   expect((await getEpicDetail(team, root.rootId!))?.status).toBe("completed");
 });
 
-it("prepares a revision-bound request locally and never embeds authorization", async () => {
-  const team = setup();
-  const [root] = await ingestEvent(team, event(1));
-  const m = (await getEpicDetail(team, root.rootId!))!.mission!;
-  expect(controlRequest(m, "steer", "unique", "  slower  ")).toEqual({
-    repo: "acme/game", missionId: "orbit", action: "steer", expectedRevision: 1, requestId: "unique", text: "slower",
-  });
-  expect(controlRequest(m, "stop", "id", "leftover")).not.toHaveProperty("text");
-  expect(controlRequest(m, "steer", "id", "  ")).toBeUndefined();
-  expect(controlRequest({ ...m, wave: 3 }, "steer", "id", "late")).toBeUndefined();
-  expect(controlRequest({ ...m, repo: undefined }, "pause", "id")).toBeUndefined();
-});
-
 it("does not let a concurrent older update overwrite a newer snapshot", async () => {
   const team = setup();
   const [root] = await ingestEvent(team, event(1));
@@ -109,13 +100,12 @@ it("routes Mission syncs by explicit mapping, then repo, then default", async ()
   }
 });
 
-it("preserves sanitized native telemetry and disables workflow controls", async () => {
+it("preserves sanitized native telemetry", async () => {
   const team = setup();
   const native = "hill/3/12/retry/1/1";
   const [root] = await ingestEvent(team, event(2, { native }));
   const detail = await getEpicDetail(team, root.rootId!);
   expect(detail?.mission?.native).toBe(native);
-  expect(controlRequest(detail!.mission!, "pause", "test")).toBeUndefined();
   await ingestEvent(team, event(3, { native: "private capture" }));
   expect(JSON.stringify(await team.thread(root.rootId!))).not.toContain("private capture");
 });
@@ -128,4 +118,129 @@ it("shows a saved native candidate as stopped, never shipped, after a delayed re
   expect(await getEpicDetail(team, root.rootId!)).toMatchObject({
     status: "stopped", sha, mission: { phase: "stopped-with-progress" }, blocker: expect.stringContaining("Candidate saved"),
   });
+});
+
+const pr = "https://github.com/acme/game/pull/42";
+const compare = `https://github.com/acme/game/compare/${"b".repeat(40)}...${"c".repeat(40)}`;
+const v2 = { native: "idle/42/0/none/1/0", publishMode: "pr-auto", itemId: "slice-2.1", qaRounds: 2, qaCapped: false, followUpCount: 0 };
+const ended = (n: number, outcome: string, fields: Record<string, unknown> = {}) =>
+  event(n, { ...v2, workflowStatus: "completed", missionPhase: outcome, outcome, ...fields }, "workflow.run_ended");
+const text = (html: string) => html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+
+it.each([
+  ["plan", "Planning · Neon"], ["code", "Coding · Opus"], ["hill", "Hill climb · Astra Persistent"],
+  ["review", "Code review · Neon"], ["browser-qa", "Browser QA · Codex"], ["qa", "Review · QA"],
+  ["publish", "Publishing"], ["idle", "Coordinator · Astra Persistent"],
+])("shows the %s role as %s", async (role, label) => {
+  const team = setup();
+  const native = `${role}/3/12/none/1/2`;
+  const [root] = await ingestEvent(team, event(1, { native }));
+  const epic = (await getEpicDetail(team, root.rootId!))!;
+  expect(epic.mission?.native).toBe(native);
+  expect(text(renderToStaticMarkup(createElement(MissionProgress, { epic })))).toContain(`${label} · 2 active`);
+});
+
+it.each([["publishing", "Publishing"], ["awaiting-ci", "Waiting for CI"]])("keeps %s running", async (missionPhase, step) => {
+  const team = setup();
+  const [root] = await ingestEvent(team, event(1, { ...v2, missionPhase }));
+  expect(await getEpicDetail(team, root.rootId!)).toMatchObject({ status: "running", step });
+});
+
+it.each([
+  ["landed", "completed", "Landed", undefined, { publishedSha: "c".repeat(40), compareUrl: compare }, "c"],
+  ["merged", "merged", "Merged", undefined, { mergeSha: "d".repeat(40), publishedSha: "c".repeat(40), prUrl: pr, prNumber: 42 }, "d"],
+  ["ready-for-owner", "completed", "PR ready", "PR ready for owner merge on GitHub.", { prUrl: pr, prNumber: 42 }, "a"],
+  ["qa-p0-blocker", "stopped", "Stopped", "QA stopped at round 3 with unresolved P0 blocker. Inspect in T3.",
+    { workflowStatus: "stopped", qaRounds: 3, qaCapped: true }, "a"],
+])("maps %s to a %s card", async (outcome, status, badge, blocker, fields, shaChar) => {
+  const team = setup();
+  const [root] = await ingestEvent(team, ended(5, outcome, fields));
+  await ingestEvent(team, event(4, v2));
+  const epic = (await getEpicDetail(team, root.rootId!))!;
+  expect(epic).toMatchObject({ status, sha: shaChar.repeat(40), mission: { phase: outcome } });
+  expect(epic.blocker).toBe(blocker);
+  expect(epic.timeline.find((entry) => entry.outcome)?.ok).toBe(status !== "stopped");
+  const html = renderToStaticMarkup(createElement(EpicCard, { epic, now: Date.now(), onOpen: () => {} }));
+  expect(text(html)).toContain(`${badge} game`);
+  if ("prUrl" in fields) expect(html).toContain(`href="${pr}"`);
+  if ("compareUrl" in fields) expect(html).toContain(`href="${compare}"`);
+  if (outcome === "qa-p0-blocker") expect(html).not.toContain("0 P0");
+});
+
+it.each(["landed", "merged", "ready-for-owner"])("does not show an unproven %s as shipped", async (outcome) => {
+  for (const fields of [{ missionSha: undefined }, { missionPhase: "publishing" }]) {
+    const team = setup();
+    const [root] = await ingestEvent(team, ended(2, outcome, fields));
+    expect((await getEpicDetail(team, root.rootId!))?.status).toBe("paused");
+  }
+});
+
+it("moves a ready PR to merged once a newer revision confirms it", async () => {
+  const team = setup();
+  const [root] = await ingestEvent(team, ended(3, "ready-for-owner", { prUrl: pr }));
+  await ingestEvent(team, ended(4, "merged", { mergeSha: "d".repeat(40) }));
+  const epic = await getEpicDetail(team, root.rootId!);
+  expect(epic).toMatchObject({ status: "merged", pr, prNumber: "42", sha: "d".repeat(40) });
+  expect(epic?.blocker).toBeUndefined();
+});
+
+it.each([
+  [{ qaRounds: 2, qaCapped: false, followUpCount: 0 }, "QA round 2/3"],
+  [{ qaRounds: 3, qaCapped: true, followUpCount: 2 }, "QA capped (0 P0) · 2 follow-ups"],
+  [{ qaRounds: 1, qaCapped: false, followUpCount: 1 }, "QA round 1/3 · 1 follow-up"],
+])("shows QA progress %j", async (fields, expected) => {
+  const team = setup();
+  const [root] = await ingestEvent(team, event(1, { ...v2, ...fields }));
+  const epic = (await getEpicDetail(team, root.rootId!))!;
+  expect(epic.mission).toMatchObject({ ...fields, publishMode: "pr-auto", itemId: "slice-2.1" });
+  expect(epic.timeline.at(-1)?.summary).toContain(expected);
+  const html = text(renderToStaticMarkup(createElement(MissionProgress, { epic, detail: true })));
+  for (const part of [expected, "Item slice-2.1", "PR, auto-merge"]) expect(html).toContain(part);
+});
+
+it("drops malformed v2 fields without losing the snapshot", async () => {
+  const team = setup();
+  const [root] = await ingestEvent(team, event(1, {
+    publishMode: "private", itemId: "private;item", qaRounds: 4, qaCapped: "private", followUpCount: 201, prNumber: -1,
+    prUrl: "https://github.com/other/repo/pull/42", compareUrl: "https://github.com/other/repo/compare/" + `${sha}...${sha}`,
+    publishedSha: "private", mergeSha: "A".repeat(40),
+  }));
+  const epic = await getEpicDetail(team, root.rootId!);
+  expect(epic).toMatchObject({ status: "running", sha, mission: { revision: 1 } });
+  for (const key of ["publishMode", "itemId", "qaRounds", "qaCapped", "followUpCount"] as const) expect(epic?.mission?.[key]).toBeUndefined();
+  expect([epic?.pr, epic?.compare]).toEqual([undefined, undefined]);
+  const stored = JSON.stringify(await team.thread(root.rootId!));
+  for (const leaked of ["private", "qaRounds", "followUpCount", "prNumber", "mergeSha"]) expect(stored).not.toContain(leaked);
+});
+
+it("keeps the fullest possible card within 15 labels of 256 characters", async () => {
+  const team = setup();
+  const max = Number.MAX_SAFE_INTEGER;
+  const repo = `${"o".repeat(39)}/${"r".repeat(100)}`;
+  const full = { ...v2, native: "browser-qa/999999/999999/cleanup/1/9", itemId: "i".repeat(64), qaRounds: 3, qaCapped: false, followUpCount: 200,
+    missionId: "m".repeat(40), repo, missionWave: max, missionMaxWaves: max, vmCreatesLeft: max, vmMinutesLeft: max, steeringRevision: max };
+  const compareUrl = compare.replace("acme/game", repo);
+  const prUrl = pr.replace("acme/game", repo);
+  // Starting without a repo parks the card in the default channel, so it later needs a `chan` label too.
+  const [root] = await ingestEvent(team, event(2, { ...full, repo: "invalid" }));
+  await ingestEvent(team, event(3, { ...full, compareUrl }));
+  expect((await team.thread(root.rootId!)).message.labels).toMatchObject({ compare: compareUrl, chan: "r".repeat(100) });
+  await ingestEvent(team, event(4, { ...full, compareUrl, prUrl, workflowStatus: "paused", missionRevision: max - 1 }));
+  const { labels } = (await team.thread(root.rootId!)).message;
+  expect(labels).toMatchObject({ pr: prUrl, blocker: expect.any(String), sha });
+  expect(labels.compare).toBeUndefined();
+  expect(Object.keys(labels)).toHaveLength(15);
+  for (const value of Object.values(labels)) expect(value.length).toBeLessThanOrEqual(256);
+  expect(await getEpicDetail(team, root.rootId!)).toMatchObject({ pr: prUrl, compare: compareUrl, mission: { itemId: full.itemId, followUpCount: 200 } });
+});
+
+it("still renders historical workflow Mission labels, read-only", async () => {
+  const team = setup();
+  const root = await getWriter(team).post("general", { text: "### Mission · orbit", labels: { kind: "epic", run: "old", workflow: "run-mission",
+    status: "completed", repo: "acme/game", mid: "orbit", title: "Mission · orbit", mphase: "complete", step: "Goal verified", mission: "8/2/3/1/40/1", sha } });
+  const epic = (await getEpicDetail(team, root.id))!;
+  expect(epic).toMatchObject({ status: "completed", mission: { revision: 8, wave: 2, maxWaves: 3, steeringRevision: 1 } });
+  const html = renderToStaticMarkup(createElement(MissionProgress, { epic, detail: true }));
+  expect(text(html)).toContain("Wave 2 of 3");
+  expect(html).not.toMatch(/mission-control|<button|QA|undefined/);
 });

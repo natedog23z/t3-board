@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { endedStatus } from "@/lib/steps";
 import { clockTime, formatDuration, formatModel, relativeTime, shortSha } from "@/lib/format";
+import { missionBadge } from "@/lib/mission";
 import type { EpicDetail, EpicSummary, StepRecord, TimelineEntry } from "@/lib/queries";
 import { CompareChip, PrChip, PreviewChip, ShaChip, WhereBadge } from "./Chips";
 import { StatusBadge } from "./StatusBadge";
@@ -161,6 +162,7 @@ export function EpicDetailSheet({
   }, [onClose]);
 
   const epic = summary?.mission && summary.mission.revision > (detail?.mission?.revision ?? -1) ? summary : detail ?? summary;
+  const compare = detail?.compare ?? epic?.compare;
 
   return (
     <div className="fixed inset-0 z-50" role="dialog" aria-modal="true" aria-label={epic?.title ?? "Epic details"}>
@@ -174,7 +176,7 @@ export function EpicDetailSheet({
         <header className="flex items-start gap-3 border-b border-ink-800 px-5 pb-4 pt-3 md:pt-[max(1.25rem,env(safe-area-inset-top))]">
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2">
-              {epic && <StatusBadge saved={epic.mission?.phase === "stopped-with-progress" && !!epic.sha} status={epic.status} size="md" workflow={epic.workflow} />}
+              {epic && <StatusBadge label={epic.sha && missionBadge(epic.mission, epic.status)} status={epic.status} size="md" workflow={epic.workflow} />}
               {epic && <span className="rounded-md bg-ink-800 px-1.5 py-0.5 font-mono text-[11px] text-ink-300 ring-1 ring-inset ring-ink-700">{epic.channel}</span>}
             </div>
             <h2 className="mt-2 text-[18px] font-semibold leading-snug text-ink-100">{epic?.title ?? "Loading…"}</h2>
@@ -208,12 +210,15 @@ export function EpicDetailSheet({
           {(epic?.status === "stopped" || epic?.status === "cancelled") && epic.blocker && (
             <div className="mt-3 rounded-xl bg-stop/8 p-3 text-[13.5px] text-stop ring-1 ring-inset ring-stop/25">{epic.blocker}</div>
           )}
+          {epic?.status === "completed" && epic.blocker && (
+            <div className="mt-3 rounded-xl bg-done/8 p-3 text-[13.5px] text-done ring-1 ring-inset ring-done/25">{epic.blocker}</div>
+          )}
 
-          {epic && (epic.pr || epic.preview || epic.sha || detail?.compare) && (
+          {epic && (epic.pr || epic.preview || epic.sha || compare) && (
             <div className="mt-3 flex flex-wrap gap-2">
               {epic.pr && <PrChip href={epic.pr} number={epic.prNumber} />}
               {epic.preview && <PreviewChip href={epic.preview} />}
-              {detail?.compare && <CompareChip href={detail.compare} />}
+              {compare && <CompareChip href={compare} />}
               {epic.sha && <ShaChip sha={epic.sha} merged={epic.status === "merged"} />}
             </div>
           )}
@@ -238,11 +243,13 @@ export function EpicDetailSheet({
               {epic.sha ? (
                 <Meta
                   label={
-                    epic.mission || (detail?.publishedSha && detail.publishedSha === epic.sha)
+                    (epic.mission && !epic.mission.native) || (detail?.publishedSha && detail.publishedSha === epic.sha)
                       ? "Published SHA"
                       : epic.status === "merged"
                         ? "Merge SHA"
-                        : "Head SHA"
+                        : epic.mission
+                          ? "Candidate SHA"
+                          : "Head SHA"
                   }
                 >
                   {shortSha(epic.sha, 12)}

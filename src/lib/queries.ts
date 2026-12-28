@@ -1,5 +1,5 @@
 import type { Board, ChannelView, MessageView, ThreadSummaryView } from "@vercel/board";
-import { readMission, type Mission } from "./mission";
+import { missionSucceeded, readMission, type Mission } from "./mission";
 import { EVENT_FENCE, ROOT_FENCE, eventTitle, parseFence } from "./ingest";
 import {
   decodeExec,
@@ -42,6 +42,8 @@ export interface EpicSummary {
   pr?: string;
   prNumber?: string;
   preview?: string;
+  /** GitHub compare URL: from the root for a Mission, else from the timeline (SWARM, detail only). */
+  compare?: string;
   sha?: string;
   machine?: string;
   model?: string;
@@ -99,9 +101,7 @@ export interface EpicDetail extends EpicSummary {
   /** How many meaningful steps the stored snapshot pruned to fit the board's message cap. */
   stepsPruned?: number;
   sandboxId?: string;
-  /** SWARM: compare URL of the published wave. */
-  compare?: string;
-  /** SWARM: SHA published on trunk. */
+  /** SHA published on trunk. */
   publishedSha?: string;
 }
 
@@ -147,6 +147,7 @@ export function summarize(message: MessageView, replies: number): EpicSummary {
     pr: l.pr,
     prNumber,
     preview: l.preview,
+    compare: l.compare,
     sha: l.sha,
     machine,
     model: exec.model,
@@ -251,7 +252,7 @@ export function timelineEntry(message: MessageView): TimelineEntry | null {
     step: str(data.step) ?? str(data.phase),
     stage: obs?.stage,
     outcome,
-    ok: data.workflow === "run-mission" && outcome ? outcome === "complete" : outcomeOk(outcome),
+    ok: data.workflow === "run-mission" && outcome ? missionSucceeded(outcome) : outcomeOk(outcome),
     summary: str(data.summary) ?? str(data.message),
     reason: str(data.reason),
     pr: links.pr,

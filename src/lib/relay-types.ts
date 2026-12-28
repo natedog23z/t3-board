@@ -29,6 +29,11 @@ export interface RelayEventData {
   steeringRevision?: number;
   missionSha?: string;
   native?: string;
+  publishMode?: string;
+  itemId?: string;
+  qaRounds?: number;
+  qaCapped?: boolean;
+  followUpCount?: number;
   title?: string;
   step?: string;
   phase?: string;
@@ -39,6 +44,8 @@ export interface RelayEventData {
   previewUrl?: string;
   headSha?: string;
   mergeSha?: string;
+  publishedSha?: string;
+  compareUrl?: string;
   merged?: boolean;
   stallKind?: string;
   lastActivityAt?: string;
