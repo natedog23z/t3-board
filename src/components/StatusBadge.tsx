@@ -16,7 +16,7 @@ export function statusLabel(status: EpicStatus, workflow?: string): string {
   return STYLES[status].label;
 }
 
-export function StatusBadge({ status, size = "sm", workflow, saved }: { saved?: boolean; status: EpicStatus; size?: "sm" | "md"; workflow?: string }) {
+export function StatusBadge({ status, size = "sm", workflow, label }: { label?: string; status: EpicStatus; size?: "sm" | "md"; workflow?: string }) {
   const s = STYLES[status];
   return (
     <span
@@ -25,7 +25,7 @@ export function StatusBadge({ status, size = "sm", workflow, saved }: { saved?: 
       }`}
     >
       <span className={`h-1.5 w-1.5 rounded-full ${s.dot} ${s.pulse ? "animate-pulse-soft" : ""}`} aria-hidden />
-      {saved && status === "stopped" ? "Stopped with progress" : statusLabel(status, workflow)}
+      {label ?? statusLabel(status, workflow)}
     </span>
   );
 }

@@ -1,8 +1,9 @@
 "use client";
 
 import { formatModel, relativeTime } from "@/lib/format";
+import { missionBadge } from "@/lib/mission";
 import type { EpicSummary } from "@/lib/queries";
-import { PrChip, PreviewChip, ShaChip, WhereBadge } from "./Chips";
+import { CompareChip, PrChip, PreviewChip, ShaChip, WhereBadge } from "./Chips";
 import { StatusBadge } from "./StatusBadge";
 import { MissionProgress } from "./MissionProgress";
 import { StepProgressBar } from "./StepProgressBar";
@@ -26,7 +27,7 @@ export function EpicCard({ epic, now, onOpen, selected }: { epic: EpicSummary; n
       />
 
       <div className="pointer-events-none relative flex items-center gap-2">
-        <StatusBadge saved={epic.mission?.phase === "stopped-with-progress" && !!epic.sha} status={epic.status} workflow={epic.workflow} />
+        <StatusBadge label={epic.sha && missionBadge(epic.mission, epic.status)} status={epic.status} workflow={epic.workflow} />
         <span className="min-w-0 truncate rounded-md bg-ink-800 px-1.5 py-0.5 font-mono text-[11px] text-ink-300 ring-1 ring-inset ring-ink-700">
           {epic.channel}
         </span>
@@ -78,10 +79,11 @@ export function EpicCard({ epic, now, onOpen, selected }: { epic: EpicSummary; n
         </p>
       )}
 
-      {(epic.pr || epic.preview || epic.sha) && (
+      {(epic.pr || epic.preview || epic.compare || epic.sha) && (
         <div className="pointer-events-none relative mt-3 flex flex-wrap items-center gap-2">
           {epic.pr && <PrChip href={epic.pr} number={epic.prNumber} />}
           {epic.preview && <PreviewChip href={epic.preview} />}
+          {epic.compare && <CompareChip href={epic.compare} />}
           {epic.sha && <ShaChip sha={epic.sha} merged={merged} />}
         </div>
       )}

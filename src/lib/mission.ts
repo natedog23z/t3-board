@@ -14,7 +14,25 @@ const phases = {
   cancelled: "Cancelled",
   "stopped-with-progress": "Stopped with progress",
   "cleanup-pending": "Cleanup pending",
+  publishing: "Publishing",
+  "awaiting-ci": "Waiting for CI",
+  landed: "Landed on trunk",
+  merged: "Merged PR",
+  "ready-for-owner": "PR ready to merge",
+  "qa-p0-blocker": "Stopped · P0 blocker",
 } as const;
+
+const publishModes = ["candidate", "trunk", "pr-safe", "pr-auto"] as const;
+const outcomes = ["complete", "incomplete", "blocked", "cancelled", "stopped-with-progress", "landed", "merged", "ready-for-owner", "qa-p0-blocker"];
+
+/** Outcomes that end well, given a matching phase, a completed parent and a commit. */
+const successes: Record<string, EpicStatus> = {
+  complete: "completed",
+  landed: "completed",
+  merged: "merged",
+  // Same as run-epic's owner handoff: the run is done, the merge is the owner's.
+  "ready-for-owner": "completed",
+};
 
 export interface Mission {
   native?: string;
@@ -27,21 +45,61 @@ export interface Mission {
   vmCreatesLeft: number;
   vmMinutesLeft: number;
   steeringRevision: number;
+  publishMode?: (typeof publishModes)[number];
+  itemId?: string;
+  qaRounds?: number;
+  qaCapped?: boolean;
+  followUpCount?: number;
 }
 
 const count = (n: unknown): n is number => typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
 const slug = (s: unknown): s is string => typeof s === "string" && /^[a-z][a-z0-9-]{0,39}$/.test(s);
 const repoName = (s: unknown): s is string => typeof s === "string" && /^[\w-]{1,39}\/[\w.-]{1,100}$/.test(s);
 const phaseName = (s: unknown): s is Mission["phase"] => typeof s === "string" && Object.hasOwn(phases, s);
+const matches = (s: unknown, re: RegExp) => (typeof s === "string" && re.test(s) ? s : undefined);
+const upTo = (n: unknown, max: number) => (count(n) && n <= max ? n : undefined);
+
+export const missionSucceeded = (outcome: string) => Object.hasOwn(successes, outcome);
 
 function snapshot(d: RelayEventData): Mission | undefined {
   const { missionId: id, missionPhase: phase, missionRevision: revision, missionWave: wave,
     missionMaxWaves: maxWaves, vmCreatesLeft, vmMinutesLeft, steeringRevision } = d;
   if (!slug(id) || !phaseName(phase) || !count(revision) || !count(wave) || !count(maxWaves) ||
     !maxWaves || wave > maxWaves || !count(vmCreatesLeft) || !count(vmMinutesLeft) || !count(steeringRevision)) return;
-  const native = typeof d.native === "string" && /^(plan|code|hill|qa|idle)\/\d{1,6}\/\d{1,6}\/(none|cleanup|blocked|wake|retry|failed)\/[01]\/\d$/.test(d.native) ? d.native : undefined;
+  const native = matches(d.native, /^(plan|code|hill|review|browser-qa|qa|publish|idle)\/\d{1,6}\/\d{1,6}\/(none|cleanup|blocked|wake|retry|failed)\/[01]\/\d$/);
   return { native, id, phase, revision, wave, maxWaves, vmCreatesLeft, vmMinutesLeft, steeringRevision,
-    repo: repoName(d.repo) ? d.repo : undefined };
+    repo: repoName(d.repo) ? d.repo : undefined,
+    publishMode: publishModes.find((mode) => mode === d.publishMode),
+    itemId: matches(d.itemId, /^[A-Za-z0-9._-]{1,64}$/),
+    qaRounds: upTo(d.qaRounds, 3),
+    qaCapped: typeof d.qaCapped === "boolean" ? d.qaCapped : undefined,
+    followUpCount: upTo(d.followUpCount, 200) };
+}
+
+function publication(d: RelayEventData) {
+  const sha = /^[a-f0-9]{40}$/;
+  return {
+    missionSha: matches(d.missionSha, sha),
+    publishedSha: matches(d.publishedSha, sha),
+    mergeSha: matches(d.mergeSha, sha),
+    prUrl: matches(d.prUrl, /^https:\/\/github\.com\/[\w-]{1,39}\/[\w.-]{1,100}\/pull\/[1-9]\d{0,9}$/),
+    prNumber: count(d.prNumber) && d.prNumber > 0 ? d.prNumber : undefined,
+    compareUrl: matches(d.compareUrl, /^https:\/\/github\.com\/[\w-]{1,39}\/[\w.-]{1,100}\/compare\/[a-f0-9]{40}\.\.\.[a-f0-9]{40}$/),
+  };
+}
+
+/** "QA round 2/3", "QA capped (0 P0) · 2 follow-ups", or undefined before the first round. */
+export function qaProgress(m: Mission): string | undefined {
+  const qa = m.qaCapped && m.phase !== "qa-p0-blocker" ? "QA capped (0 P0)" : m.qaRounds ? `QA round ${m.qaRounds}/3` : undefined;
+  const followUps = m.followUpCount ? `${m.followUpCount} follow-up${m.followUpCount === 1 ? "" : "s"}` : undefined;
+  return [qa, followUps].filter(Boolean).join(" · ") || undefined;
+}
+
+/** A more specific badge than the generic status, when the card reached that outcome. */
+export function missionBadge(m: Mission | undefined, status: EpicStatus): string | undefined {
+  if (m?.phase === "stopped-with-progress" && status === "stopped") return "Stopped with progress";
+  if (m?.phase === "ready-for-owner" && status === "completed") return "PR ready";
+  if (m?.phase === "landed" && status === "completed") return "Landed";
 }
 
 // Board persists even the event envelope. Strip free text, step details and unknown fields before writing.
@@ -67,22 +125,38 @@ export function publicMissionEvent(event: RelayEvent): RelayEvent {
     data.vmCreatesLeft = m.vmCreatesLeft;
     data.steeringRevision = m.steeringRevision;
     data.step = phases[m.phase];
-    data.summary = `${m.native ? "Attempt" : "Wave"} ${m.wave} of ${m.maxWaves} · Revision ${m.revision}`;
-    if (typeof d.missionSha === "string" && /^[a-f0-9]{40}$/.test(d.missionSha)) data.missionSha = d.missionSha;
+    const qa = qaProgress(m);
+    data.summary = `${m.native ? "Attempt" : "Wave"} ${m.wave} of ${m.maxWaves} · Revision ${m.revision}${qa ? ` · ${qa}` : ""}`;
+    const { publishMode, itemId, qaRounds, qaCapped, followUpCount } = m;
+    for (const [key, value] of Object.entries({ publishMode, itemId, qaRounds, qaCapped, followUpCount, ...publication(d) })) {
+      if (value !== undefined) data[key] = value;
+    }
   }
-  if (typeof d.outcome === "string" && ["complete", "incomplete", "blocked", "cancelled", "stopped-with-progress"].includes(d.outcome)) data.outcome = d.outcome;
+  if (typeof d.outcome === "string" && outcomes.includes(d.outcome)) data.outcome = d.outcome;
   if (typeof d.workflowStatus === "string" && /^(running|waiting|paused|completed|stopped|failed|cancelled)$/.test(d.workflowStatus)) {
     data.workflowStatus = d.workflowStatus;
   }
   return { ...event, data };
 }
 
-// One compact progress label leaves space for routing and identity under Board's 16-label cap.
+// One compact progress label leaves space for routing and identity under Board's 16-label cap:
+// `<six counters>[/<native>][;<publishMode>;<itemId>;<qaRounds>;<qaCapped>;<followUpCount>]`.
+function encodeMission(m: Mission): string {
+  const progress = [m.revision, m.wave, m.maxWaves, m.vmCreatesLeft, m.vmMinutesLeft, m.steeringRevision, ...(m.native ? [m.native] : [])].join("/");
+  const extras = [m.publishMode, m.itemId, m.qaRounds, m.qaCapped, m.followUpCount];
+  return extras.some((v) => v !== undefined) ? [progress, ...extras].join(";") : progress;
+}
+
 export function readMission(labels: Record<string, string>): Mission | undefined {
   if (labels.workflow !== "run-mission" || !labels.mission) return;
-  const [missionRevision, missionWave, missionMaxWaves, vmCreatesLeft, vmMinutesLeft, steeringRevision] =
-    labels.mission.split("/").map(Number);
-  return snapshot({ native: labels.mission.split("/").slice(6).join("/"), missionId: labels.mid, missionPhase: labels.mphase, repo: labels.repo,
+  const [progress, publishMode, itemId, qaRounds, qaCapped, followUpCount] = labels.mission.split(";");
+  const parts = progress.split("/");
+  const [missionRevision, missionWave, missionMaxWaves, vmCreatesLeft, vmMinutesLeft, steeringRevision] = parts.map(Number);
+  return snapshot({ native: parts.slice(6).join("/"), publishMode, itemId,
+    qaRounds: qaRounds ? Number(qaRounds) : undefined,
+    qaCapped: qaCapped ? qaCapped === "true" : undefined,
+    followUpCount: followUpCount ? Number(followUpCount) : undefined,
+    missionId: labels.mid, missionPhase: labels.mphase, repo: labels.repo,
     missionRevision, missionWave, missionMaxWaves, vmCreatesLeft, vmMinutesLeft, steeringRevision });
 }
 
@@ -107,17 +181,26 @@ export function missionPatch(current: Record<string, string>, event: RelayEvent)
     set.title = "Mission · " + d.missionId;
   }
   if (next) {
-    set.mission = [next.revision, next.wave, next.maxWaves, next.vmCreatesLeft, next.vmMinutesLeft, next.steeringRevision].join("/");
-    if (next.native) set.mission += "/" + next.native;
+    set.mission = encodeMission(next);
     set.mphase = next.phase;
     set.step = next.native && next.phase === "running" ? "Working in T3" : phases[next.phase];
-    if (typeof d.missionSha === "string" && /^[a-f0-9]{40}$/.test(d.missionSha)) set.sha = d.missionSha;
+    const { mergeSha, publishedSha, missionSha, prUrl, compareUrl } = publication(d);
+    const sha = mergeSha ?? publishedSha ?? missionSha;
+    if (sha) set.sha = sha;
+    // One link per root keeps a full card at 15 labels. The timeline still has both.
+    if (prUrl) set.pr = prUrl;
+    else if (compareUrl && !current.pr) set.compare = compareUrl;
   }
   let status: EpicStatus = "running";
   if (d.workflowStatus === "cancelled" || d.outcome === "cancelled") status = "cancelled";
   else if (ended) {
-    if (d.outcome === "complete" && next?.phase === "complete" && set.sha && d.workflowStatus === "completed") status = "completed";
-    else if (next?.native && next.phase === "stopped-with-progress" && set.sha && d.workflowStatus === "stopped") {
+    if (d.outcome && missionSucceeded(d.outcome) && next?.phase === d.outcome && set.sha && d.workflowStatus === "completed") {
+      status = successes[d.outcome]!;
+      if (d.outcome === "ready-for-owner") set.blocker = "PR ready for owner merge on GitHub.";
+    } else if (d.outcome === "qa-p0-blocker") {
+      status = "stopped";
+      set.blocker = "QA stopped at round 3 with unresolved P0 blocker. Inspect in T3.";
+    } else if (next?.native && next.phase === "stopped-with-progress" && set.sha && d.workflowStatus === "stopped") {
       status = "stopped";
       set.blocker = "Candidate saved. Check the remaining criteria in T3 before publishing.";
     } else if (d.outcome === "blocked" || d.outcome === "incomplete" || ["failed", "stopped"].includes(String(d.workflowStatus))) {
@@ -133,14 +216,7 @@ export function missionPatch(current: Record<string, string>, event: RelayEvent)
   }
   set.status = status;
   const unset = current.blocker && !set.blocker ? ["blocker"] : [];
+  if (current.compare && set.pr) unset.push("compare");
   for (const key of Object.keys(set)) if (set[key] === current[key]) delete set[key];
   return { set, unset };
-}
-
-export type MissionAction = "pause" | "steer" | "resume" | "stop";
-
-export function controlRequest(m: Mission, action: MissionAction, requestId: string, text = "") {
-  if (m.native || !m.repo || (action === "steer" && (!text.trim() || text.length > 2000 || m.wave >= m.maxWaves))) return;
-  return { repo: m.repo, missionId: m.id, action, expectedRevision: m.revision, requestId,
-    ...(action === "steer" ? { text: text.trim() } : {}) };
 }
