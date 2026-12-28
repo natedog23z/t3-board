@@ -78,13 +78,16 @@ function snapshot(d: RelayEventData): Mission | undefined {
 
 function publication(d: RelayEventData) {
   const sha = /^[a-f0-9]{40}$/;
+  const repo = repoName(d.repo) ? d.repo : undefined;
+  const prUrl = matches(d.prUrl, /^https:\/\/github\.com\/[\w-]{1,39}\/[\w.-]{1,100}\/pull\/[1-9]\d{0,9}$/);
+  const compareUrl = matches(d.compareUrl, /^https:\/\/github\.com\/[\w-]{1,39}\/[\w.-]{1,100}\/compare\/[a-f0-9]{40}\.\.\.[a-f0-9]{40}$/);
   return {
     missionSha: matches(d.missionSha, sha),
     publishedSha: matches(d.publishedSha, sha),
     mergeSha: matches(d.mergeSha, sha),
-    prUrl: matches(d.prUrl, /^https:\/\/github\.com\/[\w-]{1,39}\/[\w.-]{1,100}\/pull\/[1-9]\d{0,9}$/),
+    prUrl: prUrl && (!repo || prUrl.startsWith(`https://github.com/${repo}/pull/`)) ? prUrl : undefined,
     prNumber: count(d.prNumber) && d.prNumber > 0 ? d.prNumber : undefined,
-    compareUrl: matches(d.compareUrl, /^https:\/\/github\.com\/[\w-]{1,39}\/[\w.-]{1,100}\/compare\/[a-f0-9]{40}\.\.\.[a-f0-9]{40}$/),
+    compareUrl: compareUrl && (!repo || compareUrl.startsWith(`https://github.com/${repo}/compare/`)) ? compareUrl : undefined,
   };
 }
 

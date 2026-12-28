@@ -202,7 +202,7 @@ it("drops malformed v2 fields without losing the snapshot", async () => {
   const team = setup();
   const [root] = await ingestEvent(team, event(1, {
     publishMode: "private", itemId: "private;item", qaRounds: 4, qaCapped: "private", followUpCount: 201, prNumber: -1,
-    prUrl: "https://github.com/acme/game/pull/42?private", compareUrl: "https://private.example/acme/game/compare/a...b",
+    prUrl: "https://github.com/other/repo/pull/42", compareUrl: "https://github.com/other/repo/compare/" + `${sha}...${sha}`,
     publishedSha: "private", mergeSha: "A".repeat(40),
   }));
   const epic = await getEpicDetail(team, root.rootId!);
@@ -220,17 +220,18 @@ it("keeps the fullest possible card within 15 labels of 256 characters", async (
   const full = { ...v2, native: "browser-qa/999999/999999/cleanup/1/9", itemId: "i".repeat(64), qaRounds: 3, qaCapped: false, followUpCount: 200,
     missionId: "m".repeat(40), repo, missionWave: max, missionMaxWaves: max, vmCreatesLeft: max, vmMinutesLeft: max, steeringRevision: max };
   const compareUrl = compare.replace("acme/game", repo);
+  const prUrl = pr.replace("acme/game", repo);
   // Starting without a repo parks the card in the default channel, so it later needs a `chan` label too.
   const [root] = await ingestEvent(team, event(2, { ...full, repo: "invalid" }));
   await ingestEvent(team, event(3, { ...full, compareUrl }));
   expect((await team.thread(root.rootId!)).message.labels).toMatchObject({ compare: compareUrl, chan: "r".repeat(100) });
-  await ingestEvent(team, event(4, { ...full, compareUrl, prUrl: pr, workflowStatus: "paused", missionRevision: max - 1 }));
+  await ingestEvent(team, event(4, { ...full, compareUrl, prUrl, workflowStatus: "paused", missionRevision: max - 1 }));
   const { labels } = (await team.thread(root.rootId!)).message;
-  expect(labels).toMatchObject({ pr, blocker: expect.any(String), sha });
+  expect(labels).toMatchObject({ pr: prUrl, blocker: expect.any(String), sha });
   expect(labels.compare).toBeUndefined();
   expect(Object.keys(labels)).toHaveLength(15);
   for (const value of Object.values(labels)) expect(value.length).toBeLessThanOrEqual(256);
-  expect(await getEpicDetail(team, root.rootId!)).toMatchObject({ pr, compare: compareUrl, mission: { itemId: full.itemId, followUpCount: 200 } });
+  expect(await getEpicDetail(team, root.rootId!)).toMatchObject({ pr: prUrl, compare: compareUrl, mission: { itemId: full.itemId, followUpCount: 200 } });
 });
 
 it("still renders historical workflow Mission labels, read-only", async () => {
