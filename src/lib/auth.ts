@@ -56,11 +56,12 @@ export async function checkPasscode(submitted: string, passcode: string): Promis
 }
 
 /**
- * Paths that are never gated: the relay webhook (it has its own HMAC + bearer auth), health,
+ * Paths that are never gated: the relay webhook and swarm feed (each has its own bearer auth), health,
  * the auth endpoints and login page, and everything a PWA install or Next.js needs.
  */
 const PUBLIC_EXACT = new Set([
   "/api/t3-relay",
+  "/api/swarm-feed",
   "/api/health",
   "/login",
   "/manifest.webmanifest",

@@ -8,9 +8,23 @@ import { CompareChip, PrChip, PreviewChip, ShaChip, WhereBadge } from "./Chips";
 import { StatusBadge } from "./StatusBadge";
 import { MissionProgress } from "./MissionProgress";
 import { SwarmPilotProgress } from "./SwarmPilotProgress";
+import { SwarmPodStrip } from "./SwarmPodStrip";
 import { StepProgressBar } from "./StepProgressBar";
 
-export function EpicCard({ epic, now, onOpen, selected }: { epic: EpicSummary; now: number; onOpen: (id: string) => void; selected?: boolean }) {
+export function EpicCard({
+  epic,
+  now,
+  onOpen,
+  selected,
+  pods = [],
+}: {
+  epic: EpicSummary;
+  now: number;
+  onOpen: (id: string) => void;
+  selected?: boolean;
+  /** Every pod of this card's swarm group, itself included. */
+  pods?: readonly EpicSummary[];
+}) {
   const merged = epic.status === "merged";
   const attention = epic.status === "paused";
   const modelLabel = formatModel(epic.model);
@@ -82,6 +96,7 @@ export function EpicCard({ epic, now, onOpen, selected }: { epic: EpicSummary; n
           ) : (
             <StepProgressBar progress={epic.progress} />
           )}
+          <SwarmPodStrip epic={epic} pods={pods} onOpen={onOpen} />
         </div>
       )}
 

@@ -6,6 +6,7 @@ import type { EpicSummary } from "@/lib/queries";
 import { ACTIVE_STATUSES, SHIPPED_STATUSES } from "@/lib/steps";
 import { EpicCard } from "./EpicCard";
 import { EpicDetailSheet } from "./EpicDetailSheet";
+import { swarmPods } from "./SwarmPodStrip";
 import type { EpicsResponse } from "./types";
 
 const POLL_MS = 3_000;
@@ -276,7 +277,7 @@ export function MissionControl({
 
         <section className="mt-3 grid grid-cols-1 gap-3 pb-8 md:grid-cols-2" aria-label="Epics">
           {visible.map((epic) => (
-            <EpicCard key={epic.id} epic={epic} now={now} onOpen={setSelected} selected={epic.id === selected} />
+            <EpicCard key={epic.id} epic={epic} now={now} onOpen={setSelected} selected={epic.id === selected} pods={swarmPods(epic, epics)} />
           ))}
         </section>
 
@@ -307,7 +308,17 @@ export function MissionControl({
         )}
       </main>
 
-      {selected && <EpicDetailSheet id={selected} summary={selectedSummary} refreshKey={refreshKey} now={now} onClose={close} />}
+      {selected && (
+        <EpicDetailSheet
+          id={selected}
+          summary={selectedSummary}
+          refreshKey={refreshKey}
+          now={now}
+          onClose={close}
+          pods={selectedSummary && swarmPods(selectedSummary, epics)}
+          onOpen={setSelected}
+        />
+      )}
     </div>
   );
 }

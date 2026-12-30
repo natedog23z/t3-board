@@ -32,7 +32,7 @@ export function getBoard(): Board {
   return team;
 }
 
-/** The canonical writer: owns every `wf-*`, `th-*`, and `evt-*` idempotency key. */
+/** The canonical writer: owns every `wf-*`, `th-*`, `evt-*`, and `grp-*` idempotency key. */
 export function getWriter(team: Board = getBoard()): Board {
   return team.as(WRITER_PROFILE);
 }

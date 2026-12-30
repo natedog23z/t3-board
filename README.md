@@ -10,6 +10,12 @@ A mobile-first PWA with a live, read-only view of `t3-relay` workflows and threa
 - Each Mission has one card with its current role, attempt, VM budget, QA round, follow-up count,
   latest commit and PR or compare link. The card is read-only: pause, steer or stop a Mission in its
   T3 parent conversation. Private briefs, evidence and detailed failure reasons stay in T3.
+- A multiplayer Pilot SWARM is one card per teammate's pod, labelled `sg: <leadId>` and linked to its
+  siblings. Pods share findings through one `swarm-group:<leadId>` thread, whose first message is the
+  Lead's charter. `GET /api/swarm-feed?group=<leadId>&after=<messageId>&limit=100` answers the charter,
+  every pod's phase and best score, and the messages after `after` (or, without it, the newest `limit`).
+  Without `group` it answers whose token was used. Both need a teammate's own token
+  (`T3_SWARM_TEAM_TOKENS`), and each token writes only its owner's pod.
 - `/inspect` is the board's own inspector, mounted read-only.
 
 ```sh

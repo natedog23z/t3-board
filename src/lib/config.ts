@@ -1,3 +1,5 @@
+import { isSwarmHandle } from "./swarm-group";
+
 /**
  * Environment parsing. Everything here reads process.env at call time (never at import time),
  * so tests and serverless cold starts see the current values.
@@ -99,4 +101,29 @@ export function passcode(): string | undefined {
 export function webhookSecret(): string | undefined {
   const value = process.env.T3_RELAY_WEBHOOK_SECRET;
   return value && value.length > 0 ? value : undefined;
+}
+
+/**
+ * `T3_SWARM_TEAM_TOKENS`: JSON `{ "<secret>": "<handle>" }`, one secret per teammate. Invalid JSON
+ * or handles are dropped (that token then answers 401) and never logged with their value.
+ */
+export function swarmTeamTokens(): [secret: string, handle: string][] {
+  const source = process.env.T3_SWARM_TEAM_TOKENS ?? "";
+  if (source.trim() === "") return [];
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(source);
+  } catch {
+    parsed = null;
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    console.warn("[t3-board] T3_SWARM_TEAM_TOKENS is not a JSON object; no team token will be accepted");
+    return [];
+  }
+  const tokens: [string, string][] = [];
+  for (const [secret, handle] of Object.entries(parsed)) {
+    if (secret.trim() !== "" && isSwarmHandle(handle)) tokens.push([secret.trim(), handle]);
+    else console.warn("[t3-board] T3_SWARM_TEAM_TOKENS has an entry with an empty secret or an invalid handle; ignoring it");
+  }
+  return tokens;
 }

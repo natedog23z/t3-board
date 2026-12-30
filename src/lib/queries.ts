@@ -12,6 +12,7 @@ import {
   type SwarmPilotSummary,
   type SwarmWorker,
 } from "./swarm-pilot";
+import { isSwarmHandle, podHandle } from "./swarm-group";
 import { EVENT_FENCE, ROOT_FENCE, eventTitle, parseFence } from "./ingest";
 import {
   decodeExec,
@@ -47,6 +48,9 @@ export interface EpicSummary {
   goalProgress?: string;
   mission?: Mission;
   swarmPilot?: SwarmPilotSummary;
+  /** The multiplayer group this Pilot SWARM pod belongs to, and whose pod it is. */
+  swarmGroup?: string;
+  swarmHandle?: string;
   workflow?: string;
   runId?: string;
   threadId?: string;
@@ -140,6 +144,13 @@ function isEpicRoot(message: MessageView): boolean {
   return true;
 }
 
+/** The handle the server stamped on the pod's root, else the one its pod ID ends with. */
+function podOwner(message: MessageView, group: string): string {
+  const event = parseFence(message.text, EVENT_FENCE)?.data as Record<string, unknown> | undefined;
+  const stamped = event?.ownerHandle ?? parseFence(message.text, ROOT_FENCE)?.ownerHandle;
+  return isSwarmHandle(stamped) ? stamped : (podHandle(group, message.labels.pid ?? group, "lead") ?? "pod");
+}
+
 export function summarize(message: MessageView, replies: number): EpicSummary {
   const l = message.labels;
   const status = normalizeStatus(l.status);
@@ -160,6 +171,7 @@ export function summarize(message: MessageView, replies: number): EpicSummary {
     goalProgress: l.goal,
     mission: readMission(l),
     swarmPilot: readSwarmPilot(l),
+    ...(l.sg && l.workflow === SWARM_PILOT_WORKFLOW ? { swarmGroup: l.sg, swarmHandle: podOwner(message, l.sg) } : {}),
     runId: l.run,
     threadId: l.thread,
     step: l.step,

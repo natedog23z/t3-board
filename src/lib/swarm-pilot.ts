@@ -1,5 +1,6 @@
 import type { RootPatch } from "./ingest";
 import type { RelayEvent, RelayEventData } from "./relay-types";
+import { cleanCharter, DIGEST_PREFIX, isSwarmGroup, isSwarmHandle } from "./swarm-group";
 import { isTerminal, type EpicStatus } from "./steps";
 
 export const SWARM_PILOT_WORKFLOW = "swarm-pilot";
@@ -113,6 +114,20 @@ const cleanText = (s: unknown, max: number): string | undefined => {
   if (!trimmed) return undefined;
   return trimmed.length > max ? `${trimmed.slice(0, max - 1)}…` : trimmed;
 };
+const utf8 = new TextEncoder();
+/** Like cleanText, but capped in UTF-8 bytes (ellipsis included), never splitting a character. */
+const cleanBytes = (s: unknown, max: number): string | undefined => {
+  const trimmed = cleanText(s, Infinity);
+  if (!trimmed || utf8.encode(trimmed).length <= max) return trimmed;
+  let out = "";
+  let used = utf8.encode("…").length;
+  for (const char of trimmed) {
+    used += utf8.encode(char).length;
+    if (used > max) break;
+    out += char;
+  }
+  return `${out}…`;
+};
 const cleanField = (s: unknown, max: number): string | undefined => {
   const v = cleanText(s, max);
   return v ? v.replace(/[\r\n;|/]+/g, " ").trim() || undefined : undefined;
@@ -159,11 +174,25 @@ export function parseSwarmReviews(raw: unknown): Record<string, string> | undefi
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
+const MESSAGE_BYTES = 800;
+const DIGEST_BYTES = 3072;
+
+/** The Lead pod's `[digest]` directive: the living brief every pod reads. */
+function isDigest(d: Record<string, unknown>): boolean {
+  return (
+    d.kind === "directive" &&
+    isSwarmGroup(d.swarmGroup) &&
+    d.pilotId === d.swarmGroup &&
+    typeof d.body === "string" &&
+    d.body.startsWith(DIGEST_PREFIX)
+  );
+}
+
 export function parseSwarmMessage(data: Record<string, unknown>, fallbackAt: string): SwarmBoardMessage | null {
   if (!count(data.seq) || data.seq < 1 || !kindName(data.kind)) return null;
   const from = cleanField(data.from, 32);
   const to = cleanField(data.to, 32) ?? "all";
-  const body = cleanText(data.body, 800);
+  const body = cleanBytes(data.body, isDigest(data) ? DIGEST_BYTES : MESSAGE_BYTES);
   if (!from || !body) return null;
   const files = Array.isArray(data.files)
     ? data.files.slice(0, 10).map((f) => cleanText(f, 200)).filter((f): f is string => Boolean(f))
@@ -238,6 +267,14 @@ export function swarmPilotStatus(phase: SwarmPilotPhase): EpicStatus {
   return "running";
 }
 
+export function swarmPhaseLabel(phase: SwarmPilotPhase): string {
+  return phases[phase];
+}
+
+export function swarmPhaseTerminal(phase: SwarmPilotPhase | undefined): boolean {
+  return phase !== undefined && terminalPhases.has(phase);
+}
+
 export function swarmPilotSucceeded(outcome: string): boolean {
   return outcome === "complete";
 }
@@ -251,7 +288,17 @@ export function formatObjectiveDelta(o: SwarmObjectiveSummary): string | undefin
 
 // Compact single label keeps root well under Vercel Board's 16-label cap:
 // `<rev>/<topology>/<phase>/<vmUsed>/<vmLeft>/<vmCreates>/<vmMaxCreates>/<boardMessages>/<qaRounds>/<qaPassed>[;<slug>;<baseline>;<dir>;<best>;<unit>]`
-function encodeSwarmPilot(sp: SwarmPilotSummary): string {
+// A grouped pod that has bridged a checkpoint appends its throttle state as a seventh `;` field,
+// `<bridgedAt ms, base 36>:<best bridged score>`, instead of spending another label on it.
+function encodeSwarmPilot(sp: SwarmPilotSummary | undefined, bridge?: BridgeState): string {
+  const summary = sp ? encodeSummary(sp) : "";
+  if (!bridge) return summary;
+  const fields = summary.split(";");
+  while (fields.length < 6) fields.push("");
+  return [...fields, `${bridge.at.toString(36)}:${bridge.best ?? ""}`].join(";");
+}
+
+function encodeSummary(sp: SwarmPilotSummary): string {
   const core = [
     sp.revision,
     sp.topology,
@@ -267,6 +314,55 @@ function encodeSwarmPilot(sp: SwarmPilotSummary): string {
   if (!sp.objective) return core;
   const o = sp.objective;
   return [core, o.slug, String(o.baseline), o.direction, o.best !== undefined ? String(o.best) : "", o.unit ?? ""].join(";");
+}
+
+interface BridgeState {
+  /** Event time of the pod's last bridged checkpoint. */
+  at: number;
+  /** Best score the pod has bridged. */
+  best?: number;
+}
+
+function readBridgeState(labels: Record<string, string>): BridgeState | undefined {
+  const [at, best] = labels.sp?.split(";")[6]?.split(":") ?? [];
+  if (!at) return undefined;
+  const ms = parseInt(at, 36);
+  return Number.isFinite(ms) ? { at: ms, ...(best ? { best: Number(best) } : {}) } : undefined;
+}
+
+const beats = (labels: Record<string, string>, score: number, prior: number) =>
+  readSwarmPilot(labels)?.objective?.direction === "lower" ? score < prior : score > prior;
+
+/** Whether other pods should see this message at all. Checkpoints are also throttled, below. */
+export function isBridgeable(event: RelayEvent): boolean {
+  const d = event.data;
+  if (event.type !== SWARM_BOARD_MESSAGE_TYPE || d.workflow !== SWARM_PILOT_WORKFLOW || !d.swarmGroup || d.to !== "all") return false;
+  if (d.kind === "directive") return d.pilotId === d.swarmGroup;
+  return d.kind === "checkpoint" || d.kind === "dead-end" || d.kind === "warning" || d.kind === "interface";
+}
+
+export const CHECKPOINT_BRIDGE_MS = 5 * 60_000;
+
+/**
+ * Keeps ten pods' checkpoints inside the feed thread's 500-reply read cap: the pod's first, one that
+ * beats its best score so far (bridged, or reported by its snapshot), a forced one, or one at least
+ * five minutes after the last. Decided from the pod root's labels and event times alone.
+ */
+export function shouldBridgeCheckpoint(labels: Record<string, string>, event: RelayEvent): boolean {
+  const state = readBridgeState(labels);
+  const { score, forceBridge } = event.data;
+  if (!state || forceBridge === true) return true;
+  if (Date.parse(event.timestamp) - state.at >= CHECKPOINT_BRIDGE_MS) return true;
+  if (!finite(score)) return false;
+  return [state.best, readSwarmPilot(labels)?.objective?.best].every((prior) => prior === undefined || beats(labels, score, prior));
+}
+
+function advanceBridge(labels: Record<string, string>, event: RelayEvent): BridgeState | undefined {
+  const state = readBridgeState(labels);
+  if (event.data.kind !== "checkpoint" || event.data.bridged !== true) return state;
+  const score = event.data.score;
+  const best = finite(score) && (state?.best === undefined || beats(labels, score, state.best)) ? score : state?.best;
+  return { at: Math.max(state?.at ?? 0, Date.parse(event.timestamp)), ...(best !== undefined ? { best } : {}) };
 }
 
 export function readSwarmPilot(labels: Record<string, string>): SwarmPilotSummary | undefined {
@@ -314,6 +410,10 @@ export function publicSwarmPilotEvent(event: RelayEvent): RelayEvent {
     data.pilotId = d.pilotId;
     data.title = `Swarm · ${d.pilotId}`;
   }
+  if (isSwarmGroup(d.swarmGroup)) {
+    data.swarmGroup = d.swarmGroup;
+    if (isSwarmHandle(d.ownerHandle)) data.ownerHandle = d.ownerHandle;
+  }
 
   if (event.type === SWARM_BOARD_MESSAGE_TYPE) {
     const msg = parseSwarmMessage(d, event.timestamp);
@@ -327,10 +427,15 @@ export function publicSwarmPilotEvent(event: RelayEvent): RelayEvent {
       if (msg.branch) data.branch = msg.branch;
       if (msg.sha) data.sha = msg.sha;
       data.body = msg.body;
-      data.summary = `${msg.from} (${msg.kind}): ${msg.body}`;
+      // A digest is up to 3 KiB: repeating it in the prose would push the message past the Board's cap.
+      data.summary = `${msg.from} (${msg.kind}): ${isDigest(d) ? cleanText(msg.body.split("\n")[0], 200) : msg.body}`;
+      if (finite(d.score)) data.score = d.score;
+      if (d.forceBridge === true) data.forceBridge = true;
     }
     return { ...event, data };
   }
+
+  if (data.swarmGroup && d.swarmCharter !== undefined) data.swarmCharter = cleanCharter(d.swarmCharter, data.swarmGroup as string);
 
   const sp = snapshot(d);
   if (sp) {
@@ -381,6 +486,8 @@ export function swarmPilotPatch(current: Record<string, string>, event: RelayEve
   if ((current.pid && d.pilotId && d.pilotId !== current.pid) || (current.repo && d.repo && d.repo !== current.repo)) {
     return empty;
   }
+  // A pod belongs to one group for good, and only grouped (owner-checked) events move its labels.
+  if (current.sg && current.sg !== d.swarmGroup) return empty;
 
   const prev = readSwarmPilot(current);
   const set: Record<string, string> = { workflow: SWARM_PILOT_WORKFLOW };
@@ -389,13 +496,16 @@ export function swarmPilotPatch(current: Record<string, string>, event: RelayEve
     set.pid = d.pilotId;
     set.title = `Swarm · ${d.pilotId}`;
   }
+  if (isSwarmGroup(d.swarmGroup)) set.sg = d.swarmGroup;
 
   // Board messages advance `updated` and boardMessages counter without overwriting a newer control snapshot.
   if (event.type === SWARM_BOARD_MESSAGE_TYPE) {
     const isNewer = !current.updated || Date.parse(event.timestamp) >= Date.parse(current.updated);
     if (isNewer) set.updated = event.timestamp;
-    if (prev && count(d.seq) && d.seq > prev.boardMessages) {
-      set.sp = encodeSwarmPilot({ ...prev, boardMessages: d.seq });
+    const bridge = advanceBridge(current, event);
+    const seq = count(d.seq) ? d.seq : 0;
+    if (prev || bridge) {
+      set.sp = encodeSwarmPilot(prev && { ...prev, boardMessages: Math.max(prev.boardMessages, seq) }, bridge);
     }
     for (const key of Object.keys(set)) if (set[key] === current[key]) delete set[key];
     return { set, unset: [] };
@@ -410,7 +520,7 @@ export function swarmPilotPatch(current: Record<string, string>, event: RelayEve
 
   const merged: SwarmPilotSummary = prev ? { ...next, boardMessages: Math.max(prev.boardMessages, next.boardMessages) } : next;
   set.updated = event.timestamp;
-  set.sp = encodeSwarmPilot(merged);
+  set.sp = encodeSwarmPilot(merged, readBridgeState(current));
   set.step = phases[merged.phase];
   set.status = swarmPilotStatus(merged.phase);
 

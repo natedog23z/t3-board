@@ -152,6 +152,7 @@ On Android Chrome, use ⋮ → **Add to Home screen** (or **Install app**).
 | Variable | Required | Purpose |
 | --- | --- | --- |
 | `T3_RELAY_WEBHOOK_SECRET` | yes | Bearer token and HMAC key shared with `t3-relay`. If unset, ingest fails closed with `503`. |
+| `T3_SWARM_TEAM_TOKENS` | multiplayer SWARM only | JSON `secret → handle`, one secret per teammate (handle: `^[a-z][a-z0-9]{0,9}$`). Grouped swarm events and `GET /api/swarm-feed` need one of these; everything else keeps working with the shared secret. |
 | `T3_BOARD_PROJECT_MAP` | recommended | JSON `projectId → channel`. |
 | `T3_BOARD_DEFAULT_CHANNEL` | no | Channel for unmapped projects (Mission uses the repo name first when available, default `general`). |
 | `T3_BOARD_PASSCODE` | no | Gates `/`, `/inspect` and `/api/epics*` with a signed HttpOnly cookie (30 days). |
