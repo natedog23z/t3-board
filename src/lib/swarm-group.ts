@@ -106,6 +106,7 @@ const CHARTER_FIELDS: Record<string, Check> = {
   exclusions: text,
   criteria: texts,
   scope: texts,
+  allowHarnessEdits: flag,
   vmSize: text,
   verifyLocation: text,
   verifyBaselineOnBoat: flag,

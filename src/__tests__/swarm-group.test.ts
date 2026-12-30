@@ -281,9 +281,9 @@ describe("write isolation", () => {
 
 describe("charter", () => {
   it("is written once, stamped by the server, without host-local fields", async () => {
-    await as("nate", snap(LEAD, 0, { swarmCharter: charter(LEAD, { leadHandle: "brock", channel: "elsewhere", projectId: "HOST_LOCAL", models: { x: "HOST_LOCAL" } }) }));
+    await as("nate", snap(LEAD, 0, { swarmCharter: charter(LEAD, { allowHarnessEdits: true, leadHandle: "brock", channel: "elsewhere", projectId: "HOST_LOCAL", models: { x: "HOST_LOCAL" } }) }));
     const first = (await feedOf()).charter;
-    expect(first).toEqual({ ...charter(LEAD), leadHandle: "nate", channel: "crab-dodger" });
+    expect(first).toEqual({ ...charter(LEAD), allowHarnessEdits: true, leadHandle: "nate", channel: "crab-dodger" });
 
     // A replay, or a second start with other terms, changes nothing; another lead is refused.
     await as("nate", snap(LEAD, 0));
