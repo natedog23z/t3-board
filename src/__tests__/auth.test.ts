@@ -46,6 +46,7 @@ describe("session tokens", () => {
 describe("route rules", () => {
   it.each([
     "/api/t3-relay",
+    "/api/swarm-feed",
     "/api/health",
     "/api/auth/login",
     "/api/auth/logout",
@@ -60,7 +61,7 @@ describe("route rules", () => {
     expect(isPublicPath(path)).toBe(true);
   });
 
-  it.each(["/", "/inspect", "/inspect/board/threads", "/api/epics", "/api/epics/12", "/api/dev/seed", "/api/t3-relay-other", "/loginx"])("gates %s", (path) => {
+  it.each(["/", "/inspect", "/inspect/board/threads", "/api/epics", "/api/epics/12", "/api/dev/seed", "/api/t3-relay-other", "/api/swarm-feed/x", "/loginx"])("gates %s", (path) => {
     expect(isPublicPath(path)).toBe(false);
   });
 
@@ -98,7 +99,7 @@ describe("middleware", () => {
 
   it("never blocks the relay webhook or PWA assets", async () => {
     process.env.T3_BOARD_PASSCODE = PASS;
-    for (const path of ["/api/t3-relay", "/api/health", "/manifest.webmanifest", "/icons/icon-192.png", "/apple-touch-icon.png", "/login", "/api/auth/login"]) {
+    for (const path of ["/api/t3-relay", "/api/swarm-feed", "/api/health", "/manifest.webmanifest", "/icons/icon-192.png", "/apple-touch-icon.png", "/login", "/api/auth/login"]) {
       const res = await middleware(req(path));
       expect(res.headers.get("x-middleware-next"), path).toBe("1");
     }

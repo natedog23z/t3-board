@@ -1,13 +1,15 @@
 import { createHash } from "node:crypto";
 import { BoardError, type Board, type MessageView } from "@vercel/board";
 import { missionPatch, publicMissionEvent } from "./mission";
-import { publicSwarmPilotEvent, SWARM_PILOT_WORKFLOW, swarmPilotPatch } from "./swarm-pilot";
+import { isBridgeable, publicSwarmPilotEvent, shouldBridgeCheckpoint, SWARM_PILOT_WORKFLOW, swarmPilotPatch } from "./swarm-pilot";
+import { cleanCharter, readCharter, SwarmAccessError, swarmPodWrite, type SwarmCharter, type SwarmPodWrite } from "./swarm-group";
 import { getWriter } from "./board";
 import { channelForProject, defaultChannel, projectMap, sanitizeChannel } from "./config";
 import {
   dataString,
   InvalidRelayEvent,
   META_EVENT_TYPES,
+  normalizeData,
   parseRelayEvent,
   type RelayEvent,
   type RelayEventData,
@@ -50,6 +52,7 @@ export interface IngestResult {
 
 export const EVENT_FENCE = "t3-event";
 export const ROOT_FENCE = "t3-root";
+export const CHARTER_FENCE = "t3-charter";
 /** Vercel Board rejects message text longer than this (HTTP 502 "ingest failed"). */
 export const MAX_MESSAGE_CHARS = 10_000;
 
@@ -58,7 +61,7 @@ export const MAX_MESSAGE_CHARS = 10_000;
 /* ------------------------------------------------------------------------------------------ */
 
 /** An idempotency key: `<prefix>-<id>`, hashed when the id is long or has unusual characters. */
-export function idempotencyKey(prefix: "wf" | "th" | "evt", id: string): string {
+export function idempotencyKey(prefix: "wf" | "th" | "evt" | "grp", id: string): string {
   const clean = /^[A-Za-z0-9_.:-]{1,100}$/.test(id) ? id : createHash("sha256").update(id).digest("hex").slice(0, 40);
   return `${prefix}-${clean}`;
 }
@@ -490,6 +493,8 @@ export interface Grouping {
 export interface IngestOptions {
   /** Overrides the projectId → channel mapping (T3_BOARD_PROJECT_MAP by default). */
   channelFor?: (projectId: string | undefined) => string;
+  /** The teammate whose T3_SWARM_TEAM_TOKENS secret signed the delivery. Grouped swarm writes need one. */
+  ownerHandle?: string;
 }
 
 export function groupingFor(event: RelayEvent, options: IngestOptions = {}): Grouping | null {
@@ -742,7 +747,7 @@ function isNotFound(error: unknown): boolean {
   return error instanceof BoardError && (error.code === "post_not_found" || error.status === 404);
 }
 
-async function findPosted(writer: Board, key: string): Promise<MessageView | null> {
+export async function findPosted(writer: Board, key: string): Promise<MessageView | null> {
   try {
     return await writer.posted(key);
   } catch (error) {
@@ -784,6 +789,7 @@ export function rootText(event: RelayEvent, group: Grouping, embedEvent: boolean
     groupId: cut(group.groupId, 1000),
     projectId: short(dataString(d, "projectId"), 500) ?? null,
     workflow: short(dataString(d, "workflow"), 500) ?? null,
+    ...(dataString(d, "ownerHandle") ? { ownerHandle: dataString(d, "ownerHandle") } : {}),
     createdBy: cut(event.eventId, 1000),
   })}`;
   if (full.length <= MAX_MESSAGE_CHARS) return full;
@@ -803,10 +809,114 @@ export function rootText(event: RelayEvent, group: Grouping, embedEvent: boolean
   })}`;
 }
 
+/* ------------------------------------------------------------------------------------------ */
+/* Swarm groups (federated Pilot SWARM pods)                                                   */
+/* ------------------------------------------------------------------------------------------ */
+
+export interface SwarmGroupThread {
+  rootId: string;
+  charter: SwarmCharter;
+}
+
+/** Group threads already resolved while handling one delivery. A charter never changes. */
+type GroupCache = Map<string, SwarmGroupThread>;
+
+function groupThread(root: MessageView | null, group: string): SwarmGroupThread | null {
+  const charter = root && !root.re ? readCharter(parseFence(root.text, CHARTER_FENCE), group) : null;
+  return charter && { rootId: root!.id, charter };
+}
+
+/** The `swarm-group:<leadId>` feed thread, or null before its Lead has posted the charter. */
+export async function findSwarmGroup(writer: Board, group: string): Promise<SwarmGroupThread | null> {
+  return groupThread(await findPosted(writer, idempotencyKey("grp", group)), group);
+}
+
+function assertLead({ charter }: SwarmGroupThread, pod: SwarmPodWrite): void {
+  if (pod.lead && charter.leadHandle !== pod.ownerHandle) {
+    throw new SwarmAccessError(403, `${pod.ownerHandle} does not lead swarm group ${pod.group}`);
+  }
+}
+
+/** Refuses a batch naming someone else's pod before any of it is written. */
+async function preflightBatch(writer: Board, children: unknown[], options: IngestOptions, cache: GroupCache): Promise<void> {
+  const uncharted = new Set<string>();
+  for (const child of children) {
+    if (!child || typeof child !== "object") continue;
+    const pod = swarmPodWrite(normalizeData((child as { data?: unknown }).data), options.ownerHandle);
+    if (!pod || uncharted.has(pod.group)) continue;
+    const thread = cache.get(pod.group) ?? (await findSwarmGroup(writer, pod.group));
+    if (!thread) {
+      uncharted.add(pod.group);
+      continue;
+    }
+    assertLead(thread, pod);
+    cache.set(pod.group, thread);
+  }
+}
+
+/** The Board thread a pod root names must be this group's: `fix-brock` is a Guest of `fix` or a Lead, never both. */
+function assertRootGroup(root: MessageView | null, group: string | undefined): void {
+  const owner = root?.labels.sg;
+  if (owner && owner !== group) throw new SwarmAccessError(403, `this pod belongs to swarm group ${owner}`);
+}
+
+/**
+ * The group a pod write goes to, once its charter allows it. The Lead's `workflow.run_started`
+ * creates the charter thread if there is none; everything after that is read-only here, so
+ * replaying the start is harmless and no later event can change the charter.
+ */
+async function resolveSwarmGroup(
+  writer: Board,
+  event: RelayEvent,
+  pod: SwarmPodWrite,
+  pods: Grouping,
+  cache: GroupCache,
+): Promise<SwarmGroupThread> {
+  let thread = cache.get(pod.group) ?? (await findSwarmGroup(writer, pod.group));
+  if (!thread) {
+    if (!pod.lead) throw new SwarmAccessError(404, "group not found");
+    if (event.type !== "workflow.run_started") throw new SwarmAccessError(403, `swarm group ${pod.group} has no charter yet`);
+    const { id, ...card } = cleanCharter(event.data.swarmCharter, pod.group);
+    assertRootGroup(await findPosted(writer, pods.rootKey), pod.group);
+    const charter = { id, leadHandle: pod.ownerHandle, channel: pods.channel, ...card };
+    const text = `### Swarm group · ${pod.group}\n\n\`swarm-group:${pod.group}\` · led by \`${pod.ownerHandle}\`\n\n${fencedJson(CHARTER_FENCE, charter)}`;
+    if (text.length > MAX_MESSAGE_CHARS) {
+      throw new SwarmAccessError(413, `swarmCharter is too long: ${text.length} of ${MAX_MESSAGE_CHARS} characters`);
+    }
+    // No `sg` label: that one lists pods. Post answers whichever charter landed first.
+    const root = await writer.post(pods.channel, {
+      text,
+      labels: { kind: "swarm-group", group: pod.group },
+      id: idempotencyKey("grp", pod.group),
+    });
+    thread = groupThread(root, pod.group);
+    if (!thread) throw new SwarmAccessError(403, `swarm group ID ${pod.group} is not available`);
+  }
+  assertLead(thread, pod);
+  cache.set(pod.group, thread);
+  return thread;
+}
+
+/** The bridge decision an earlier delivery stored on the pod's own copy of the message. */
+function storedBridge(reply: MessageView | null): boolean | undefined {
+  const data = reply && parseFence(reply.text, EVENT_FENCE)?.data;
+  const bridged = data && typeof data === "object" ? (data as RelayEventData).bridged : undefined;
+  return typeof bridged === "boolean" ? bridged : undefined;
+}
+
+const withBridged = (event: RelayEvent, bridged: boolean): RelayEvent => ({ ...event, data: { ...event.data, bridged } });
+
+/** Copies a pod's message to its group's feed thread, at most once. Never touches the feed root's labels. */
+async function bridgeMessage(writer: Board, thread: SwarmGroupThread, event: RelayEvent): Promise<void> {
+  const { bridged: _bridged, ...data } = event.data;
+  void _bridged;
+  await writer.reply(thread.rootId, { text: eventMarkdown({ ...event, data }), id: idempotencyKey("grp", event.eventId) });
+}
+
 const QUIET_WORKFLOWS = new Set(["save-queue"]);
 const ALERT_STATUSES = new Set(["paused", "stopped", "failed", "error"]);
 
-async function ingestOne(team: Board, event: RelayEvent, options: IngestOptions): Promise<IngestResult> {
+async function ingestOne(team: Board, event: RelayEvent, options: IngestOptions, groups: GroupCache): Promise<IngestResult> {
   const base = { eventId: event.eventId, type: event.type };
   if (event.type.startsWith("relay.") && !META_EVENT_TYPES.some((type) => type === event.type)) {
     return { ...base, status: "ignored", reason: "unknown relay event" };
@@ -817,6 +927,8 @@ async function ingestOne(team: Board, event: RelayEvent, options: IngestOptions)
     return { ...base, status: "ignored", reason: "internal Mission workflow" };
   }
   if (wfName === "run-mission") event = publicMissionEvent(event);
+  const pod = swarmPodWrite(event.data, options.ownerHandle);
+  if (pod) event = { ...event, data: { ...event.data, ownerHandle: pod.ownerHandle } };
   if (wfName === SWARM_PILOT_WORKFLOW) event = publicSwarmPilotEvent(event);
   const outcome = dataString(event.data, "outcome")?.toLowerCase();
   const wfStatus = dataString(event.data, "workflowStatus")?.toLowerCase();
@@ -836,6 +948,17 @@ async function ingestOne(team: Board, event: RelayEvent, options: IngestOptions)
   const writer = getWriter(team);
   const evtKey = idempotencyKey("evt", event.eventId);
 
+  let feed: SwarmGroupThread | undefined;
+  if (pod) {
+    feed = await resolveSwarmGroup(writer, event, pod, group, groups);
+    // Every pod of a group lives in the charter's channel, whatever each host's project map says.
+    group.channel = feed.charter.channel;
+    const { swarmCharter: _charter, ...data } = event.data;
+    void _charter;
+    event = { ...event, data };
+  }
+  const bridgeable = feed !== undefined && isBridgeable(event);
+
   const already = await findPosted(writer, evtKey);
   if (already) {
     // The reply landed on an earlier delivery, but its label write may not have (e.g. the reply
@@ -843,11 +966,24 @@ async function ingestOne(team: Board, event: RelayEvent, options: IngestOptions)
     // blocker, step — in replay mode, which never re-increments thread.run_settled rounds.
     const rootId = already.re ?? already.id;
     const rootMsg = already.re ? await findPosted(writer, group.rootKey) : already;
-    if (rootMsg) await patchRoot(writer, rootMsg, event, group, true);
+    assertRootGroup(rootMsg, pod?.group);
+    let labels: Record<string, string> | undefined;
+    if (bridgeable && rootMsg) {
+      // The earlier delivery may have failed between the pod's reply and the feed's.
+      let bridged = storedBridge(already);
+      if (bridged === undefined) {
+        labels = await freshLabels(writer, rootMsg);
+        bridged = event.data.kind !== "checkpoint" || shouldBridgeCheckpoint(labels, event);
+      }
+      event = withBridged(event, bridged);
+      if (bridged) await bridgeMessage(writer, feed!, event);
+    }
+    if (rootMsg) await patchRoot(writer, rootMsg, event, group, true, labels);
     return { ...base, status: "duplicate", channel: already.channel, rootKey: group.rootKey, rootId, messageId: already.id };
   }
 
   let root = await findPosted(writer, group.rootKey);
+  assertRootGroup(root, pod?.group);
   const startsRoot = group.kind === "epic" && event.type === "workflow.run_started";
 
   if (!root) {
@@ -856,6 +992,7 @@ async function ingestOne(team: Board, event: RelayEvent, options: IngestOptions)
       kind: group.kind,
       ...(group.kind === "epic" ? { run: labelValue(group.groupId, 128)! } : { thread: labelValue(group.groupId, 128)! }),
       status: "running",
+      ...(pod ? { sg: pod.group } : {}),
       ...(startsRoot ? patch.set : {}),
     };
     root = await writer.post(group.channel, { text: rootText(event, group, startsRoot), labels, id: group.rootKey });
@@ -867,16 +1004,36 @@ async function ingestOne(team: Board, event: RelayEvent, options: IngestOptions)
     return { ...base, status: "duplicate", channel: root.channel, rootKey: group.rootKey, rootId: root.id, messageId: root.id };
   }
 
+  let labels: Record<string, string> | undefined;
+  if (bridgeable) {
+    // Decided once, from the labels as they are before this message, and stored with the pod's copy
+    // so a retry repeats the decision instead of re-judging it against labels that have moved on.
+    if (event.data.kind === "checkpoint") labels = await freshLabels(writer, root);
+    event = withBridged(event, !labels || shouldBridgeCheckpoint(labels, event));
+  }
   const reply = await writer.reply(root.id, { text: eventMarkdown(event), id: evtKey });
-  await patchRoot(writer, root, event, group, false);
+  if (bridgeable) {
+    // A concurrent delivery of this event may have landed first: its decision stands.
+    event = withBridged(event, storedBridge(reply) ?? event.data.bridged === true);
+    if (event.data.bridged) await bridgeMessage(writer, feed!, event);
+  }
+  await patchRoot(writer, root, event, group, false, labels);
   return { ...base, status: "appended", channel: root.channel, rootKey: group.rootKey, rootId: root.id, messageId: reply.id };
 }
 
 // Snapshot delivery and terminal events may race across serverless requests.
 // Re-evaluate Mission revisions against fresh labels if another writer committed first.
-async function patchRoot(writer: Board, root: MessageView, event: RelayEvent, group: Grouping, replay: boolean) {
+// `known`: the root's labels if the caller just read them. A stale copy fails the CAS and is re-read.
+async function patchRoot(
+  writer: Board,
+  root: MessageView,
+  event: RelayEvent,
+  group: Grouping,
+  replay: boolean,
+  known?: Record<string, string>,
+) {
   for (let attempt = 0; ; attempt++) {
-    const current = await freshLabels(writer, root);
+    const current = (attempt === 0 && known) || (await freshLabels(writer, root));
     const patch = rootPatch(current, event, group.kind, { rootChannel: root.channel, targetChannel: group.channel, replay });
     if (!Object.keys(patch.set).length && !patch.unset.length) return;
     const mission = event.data.workflow === "run-mission";
@@ -899,9 +1056,14 @@ async function patchRoot(writer: Board, root: MessageView, event: RelayEvent, gr
 /**
  * Ingests one envelope (or a `relay.batch` of them, in order). Never throws for a bad child
  * event: it's reported as `invalid` and the rest still land. Board errors do throw, so the
- * relay retries the delivery (every write is idempotent).
+ * relay retries the delivery (every write is idempotent). A grouped swarm write the sender may not
+ * make throws SwarmAccessError and refuses the whole delivery.
  */
 export async function ingestEvent(team: Board, raw: unknown, options: IngestOptions = {}): Promise<IngestResult[]> {
+  return ingestDelivery(team, raw, options, new Map());
+}
+
+async function ingestDelivery(team: Board, raw: unknown, options: IngestOptions, groups: GroupCache): Promise<IngestResult[]> {
   let event: RelayEvent;
   try {
     event = parseRelayEvent(raw);
@@ -912,15 +1074,16 @@ export async function ingestEvent(team: Board, raw: unknown, options: IngestOpti
 
   if (event.type === "relay.batch") {
     const children = Array.isArray((event.data as RelayEventData).events) ? ((event.data as RelayEventData).events as unknown[]) : [];
+    await preflightBatch(getWriter(team), children, options, groups);
     const results: IngestResult[] = [];
     for (const child of children) {
       if (child && typeof child === "object" && (child as { type?: unknown }).type === "relay.batch") {
         results.push({ status: "ignored", reason: "nested relay.batch" });
         continue;
       }
-      results.push(...(await ingestEvent(team, child, options)));
+      results.push(...(await ingestDelivery(team, child, options, groups)));
     }
     return results;
   }
-  return [await ingestOne(team, event, options)];
+  return [await ingestOne(team, event, options, groups)];
 }

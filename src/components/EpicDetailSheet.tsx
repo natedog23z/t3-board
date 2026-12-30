@@ -11,6 +11,7 @@ import { StatusBadge } from "./StatusBadge";
 import { MissionProgress } from "./MissionProgress";
 import { SwarmMessageBoard } from "./SwarmMessageBoard";
 import { SwarmPilotProgress } from "./SwarmPilotProgress";
+import { SwarmPodStrip } from "./SwarmPodStrip";
 import { StepProgressBar } from "./StepProgressBar";
 
 function entryTone(entry: TimelineEntry): string {
@@ -117,12 +118,17 @@ export function EpicDetailSheet({
   refreshKey,
   now,
   onClose,
+  pods = [],
+  onOpen,
 }: {
   id: string;
   summary?: EpicSummary;
   refreshKey: number;
   now: number;
   onClose: () => void;
+  /** Every pod of this epic's swarm group, itself included. */
+  pods?: readonly EpicSummary[];
+  onOpen: (id: string) => void;
 }) {
   const [detail, setDetail] = useState<EpicDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -227,6 +233,7 @@ export function EpicDetailSheet({
               ) : (
                 <StepProgressBar progress={epic.progress} size="lg" />
               )}
+              <SwarmPodStrip epic={epic} pods={pods} onOpen={onOpen} />
             </div>
           )}
 
