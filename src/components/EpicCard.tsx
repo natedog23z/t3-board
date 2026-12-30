@@ -2,10 +2,12 @@
 
 import { formatModel, relativeTime } from "@/lib/format";
 import { missionBadge } from "@/lib/mission";
+import { SWARM_PILOT_WORKFLOW, swarmPilotBadge } from "@/lib/swarm-pilot";
 import type { EpicSummary } from "@/lib/queries";
 import { CompareChip, PrChip, PreviewChip, ShaChip, WhereBadge } from "./Chips";
 import { StatusBadge } from "./StatusBadge";
 import { MissionProgress } from "./MissionProgress";
+import { SwarmPilotProgress } from "./SwarmPilotProgress";
 import { StepProgressBar } from "./StepProgressBar";
 
 export function EpicCard({ epic, now, onOpen, selected }: { epic: EpicSummary; now: number; onOpen: (id: string) => void; selected?: boolean }) {
@@ -27,7 +29,11 @@ export function EpicCard({ epic, now, onOpen, selected }: { epic: EpicSummary; n
       />
 
       <div className="pointer-events-none relative flex items-center gap-2">
-        <StatusBadge label={epic.sha && missionBadge(epic.mission, epic.status)} status={epic.status} workflow={epic.workflow} />
+        <StatusBadge
+          label={(epic.sha && missionBadge(epic.mission, epic.status)) || swarmPilotBadge(epic.swarmPilot, epic.status)}
+          status={epic.status}
+          workflow={epic.workflow}
+        />
         <span className="min-w-0 truncate rounded-md bg-ink-800 px-1.5 py-0.5 font-mono text-[11px] text-ink-300 ring-1 ring-inset ring-ink-700">
           {epic.channel}
         </span>
@@ -69,7 +75,13 @@ export function EpicCard({ epic, now, onOpen, selected }: { epic: EpicSummary; n
       )}
       {epic.kind === "epic" && (
         <div className="pointer-events-none relative mt-3.5">
-          {epic.workflow === "run-mission" ? <MissionProgress epic={epic} /> : <StepProgressBar progress={epic.progress} />}
+          {epic.workflow === "run-mission" ? (
+            <MissionProgress epic={epic} />
+          ) : epic.workflow === SWARM_PILOT_WORKFLOW ? (
+            <SwarmPilotProgress epic={epic} />
+          ) : (
+            <StepProgressBar progress={epic.progress} />
+          )}
         </div>
       )}
 

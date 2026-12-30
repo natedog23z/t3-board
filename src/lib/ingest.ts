@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { BoardError, type Board, type MessageView } from "@vercel/board";
 import { missionPatch, publicMissionEvent } from "./mission";
+import { publicSwarmPilotEvent, SWARM_PILOT_WORKFLOW, swarmPilotPatch } from "./swarm-pilot";
 import { getWriter } from "./board";
 import { channelForProject, defaultChannel, projectMap, sanitizeChannel } from "./config";
 import {
@@ -158,6 +159,7 @@ const TYPE_TITLES: Record<string, string> = {
   "pr.watch_wake": "PR update",
   "relay.stall": "Stalled",
   "relay.gap": "Relay gap",
+  "swarm.board_message": "Swarm board",
 };
 
 function titleFromData(d: RelayEventData): string | undefined {
@@ -196,8 +198,11 @@ function parseStepsSnapshot(d: RelayEventData): WorkflowStepSnapshot[] | null {
 function channelFromData(d: RelayEventData, options: IngestOptions): string {
   const projectId = dataString(d, "projectId");
   if (options.channelFor) return options.channelFor(projectId);
-  // Mission syncs include the validated repo even when the host project is new.
-  if (projectId && (d.workflow !== "run-mission" || Object.hasOwn(projectMap(), projectId.trim()))) {
+  // Mission and Pilot SWARM syncs include the validated repo even when the host project is new.
+  if (
+    projectId &&
+    ((d.workflow !== "run-mission" && d.workflow !== SWARM_PILOT_WORKFLOW) || Object.hasOwn(projectMap(), projectId.trim()))
+  ) {
     return channelForProject(projectId);
   }
   const repo = dataString(d, "repo");
@@ -558,6 +563,13 @@ export function rootPatch(
     }
     return patch;
   }
+  if (kind === "epic" && (current.workflow === SWARM_PILOT_WORKFLOW || event.data.workflow === SWARM_PILOT_WORKFLOW)) {
+    const patch = swarmPilotPatch(current, event);
+    if (context?.targetChannel && context.targetChannel !== context.rootChannel && context.targetChannel !== defaultChannel() && !current.chan) {
+      patch.set.chan = context.targetChannel;
+    }
+    return patch;
+  }
   const set: Record<string, string> = {};
   const unset: string[] = [];
   const d = event.data;
@@ -805,6 +817,7 @@ async function ingestOne(team: Board, event: RelayEvent, options: IngestOptions)
     return { ...base, status: "ignored", reason: "internal Mission workflow" };
   }
   if (wfName === "run-mission") event = publicMissionEvent(event);
+  if (wfName === SWARM_PILOT_WORKFLOW) event = publicSwarmPilotEvent(event);
   const outcome = dataString(event.data, "outcome")?.toLowerCase();
   const wfStatus = dataString(event.data, "workflowStatus")?.toLowerCase();
   if (wfName && QUIET_WORKFLOWS.has(wfName)) {
@@ -867,15 +880,18 @@ async function patchRoot(writer: Board, root: MessageView, event: RelayEvent, gr
     const patch = rootPatch(current, event, group.kind, { rootChannel: root.channel, targetChannel: group.channel, replay });
     if (!Object.keys(patch.set).length && !patch.unset.length) return;
     const mission = event.data.workflow === "run-mission";
+    const swarmPilot = event.data.workflow === SWARM_PILOT_WORKFLOW;
+    const cas = mission || swarmPilot;
     try {
       await writer.label(root.id, {
         ...(Object.keys(patch.set).length ? { set: patch.set } : {}),
         ...(patch.unset.length ? { unset: patch.unset } : {}),
         ...(mission ? { if: { mission: current.mission ?? null, status: current.status ?? null, updated: current.updated ?? null } } : {}),
+        ...(swarmPilot ? { if: { sp: current.sp ?? null, status: current.status ?? null, updated: current.updated ?? null } } : {}),
       });
       return;
     } catch (error) {
-      if (!mission || attempt >= 3 || !(error instanceof BoardError) || error.code !== "label_conflict") throw error;
+      if (!cas || attempt >= 3 || !(error instanceof BoardError) || error.code !== "label_conflict") throw error;
     }
   }
 }
