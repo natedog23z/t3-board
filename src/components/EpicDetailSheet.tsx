@@ -4,10 +4,13 @@ import { useEffect, useRef, useState } from "react";
 import { endedStatus } from "@/lib/steps";
 import { clockTime, formatDuration, formatModel, relativeTime, shortSha } from "@/lib/format";
 import { missionBadge } from "@/lib/mission";
+import { SWARM_PILOT_WORKFLOW, swarmPilotBadge } from "@/lib/swarm-pilot";
 import type { EpicDetail, EpicSummary, StepRecord, TimelineEntry } from "@/lib/queries";
 import { CompareChip, PrChip, PreviewChip, ShaChip, WhereBadge } from "./Chips";
 import { StatusBadge } from "./StatusBadge";
 import { MissionProgress } from "./MissionProgress";
+import { SwarmMessageBoard } from "./SwarmMessageBoard";
+import { SwarmPilotProgress } from "./SwarmPilotProgress";
 import { StepProgressBar } from "./StepProgressBar";
 
 function entryTone(entry: TimelineEntry): string {
@@ -161,14 +164,22 @@ export function EpicDetailSheet({
     };
   }, [onClose]);
 
-  const epic = summary?.mission && summary.mission.revision > (detail?.mission?.revision ?? -1) ? summary : detail ?? summary;
+  const epic =
+    summary?.mission && summary.mission.revision > (detail?.mission?.revision ?? -1)
+      ? summary
+      : summary?.swarmPilot && summary.swarmPilot.revision > (detail?.swarmPilot?.revision ?? -1)
+        ? summary
+        : detail ?? summary;
   const compare = detail?.compare ?? epic?.compare;
+  const isSwarmPilot = epic?.workflow === SWARM_PILOT_WORKFLOW;
 
   return (
     <div className="fixed inset-0 z-50" role="dialog" aria-modal="true" aria-label={epic?.title ?? "Epic details"}>
       <button type="button" className="absolute inset-0 animate-fade-in bg-ink-950/70 backdrop-blur-[2px]" aria-label="Close details" onClick={onClose} tabIndex={-1} />
       <section
-        className="absolute inset-x-0 bottom-0 flex max-h-[90dvh] animate-sheet-up flex-col overflow-hidden rounded-t-3xl border-t border-ink-700 bg-ink-900 shadow-2xl md:inset-y-0 md:left-auto md:right-0 md:max-h-none md:w-[480px] md:animate-drawer-in md:rounded-none md:rounded-l-2xl md:border-l md:border-t-0"
+        className={`absolute inset-x-0 bottom-0 flex max-h-[90dvh] animate-sheet-up flex-col overflow-hidden rounded-t-3xl border-t border-ink-700 bg-ink-900 shadow-2xl md:inset-y-0 md:left-auto md:right-0 md:max-h-none md:animate-drawer-in md:rounded-none md:rounded-l-2xl md:border-l md:border-t-0 ${
+          isSwarmPilot ? "md:w-[560px]" : "md:w-[480px]"
+        }`}
       >
         <div className="flex justify-center pt-2.5 md:hidden" aria-hidden>
           <span className="h-1 w-10 rounded-full bg-ink-600" />
@@ -176,7 +187,14 @@ export function EpicDetailSheet({
         <header className="flex items-start gap-3 border-b border-ink-800 px-5 pb-4 pt-3 md:pt-[max(1.25rem,env(safe-area-inset-top))]">
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2">
-              {epic && <StatusBadge label={epic.sha && missionBadge(epic.mission, epic.status)} status={epic.status} size="md" workflow={epic.workflow} />}
+              {epic && (
+                <StatusBadge
+                  label={(epic.sha && missionBadge(epic.mission, epic.status)) || swarmPilotBadge(epic.swarmPilot, epic.status)}
+                  status={epic.status}
+                  size="md"
+                  workflow={epic.workflow}
+                />
+              )}
               {epic && <span className="rounded-md bg-ink-800 px-1.5 py-0.5 font-mono text-[11px] text-ink-300 ring-1 ring-inset ring-ink-700">{epic.channel}</span>}
             </div>
             <h2 className="mt-2 text-[18px] font-semibold leading-snug text-ink-100">{epic?.title ?? "Loading…"}</h2>
@@ -197,7 +215,18 @@ export function EpicDetailSheet({
         <div className="flex-1 overflow-y-auto overscroll-contain px-5 pb-[max(1.5rem,env(safe-area-inset-bottom))] pt-4">
           {epic && epic.kind === "epic" && (
             <div className="rounded-xl border border-ink-800 bg-ink-950/50 p-3.5">
-              {epic.workflow === "run-mission" ? <MissionProgress epic={epic} detail /> : <StepProgressBar progress={epic.progress} size="lg" />}
+              {epic.workflow === "run-mission" ? (
+                <MissionProgress epic={epic} detail />
+              ) : epic.workflow === SWARM_PILOT_WORKFLOW ? (
+                <SwarmPilotProgress
+                  epic={epic}
+                  detail
+                  workers={detail?.swarmWorkers}
+                  reviews={detail?.swarmReviews}
+                />
+              ) : (
+                <StepProgressBar progress={epic.progress} size="lg" />
+              )}
             </div>
           )}
 
@@ -269,6 +298,29 @@ export function EpicDetailSheet({
                   {detail.stepsPruned} older step{detail.stepsPruned === 1 ? "" : "s"} not shown (trimmed to fit the board).
                 </p>
               ) : null}
+            </>
+          )}
+
+          {isSwarmPilot && (
+            <>
+              <h3 className="mb-3 mt-6 text-[11px] font-semibold uppercase tracking-[0.12em] text-ink-400">
+                Swarm Message Board {detail?.swarmMessages ? `(${detail.swarmMessages.length})` : ""}
+              </h3>
+              {error && <p className="rounded-lg bg-stop/10 p-3 text-[13px] text-stop">Couldn’t load the board: {error}</p>}
+              {!detail && !error && (
+                <div className="space-y-3" aria-busy="true">
+                  {[0, 1, 2].map((i) => (
+                    <div key={i} className="h-16 animate-pulse rounded-lg bg-ink-800/60" />
+                  ))}
+                </div>
+              )}
+              {detail && (
+                <SwarmMessageBoard
+                  messages={detail.swarmMessages ?? []}
+                  repo={detail.swarmPilot?.repo}
+                  now={now}
+                />
+              )}
             </>
           )}
 

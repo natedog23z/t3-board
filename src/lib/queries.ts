@@ -1,5 +1,17 @@
 import type { Board, ChannelView, MessageView, ThreadSummaryView } from "@vercel/board";
 import { missionSucceeded, readMission, type Mission } from "./mission";
+import {
+  parseSwarmMessage,
+  parseSwarmReviews,
+  parseSwarmWorkers,
+  readSwarmPilot,
+  SWARM_BOARD_MESSAGE_TYPE,
+  SWARM_PILOT_WORKFLOW,
+  swarmPilotSucceeded,
+  type SwarmBoardMessage,
+  type SwarmPilotSummary,
+  type SwarmWorker,
+} from "./swarm-pilot";
 import { EVENT_FENCE, ROOT_FENCE, eventTitle, parseFence } from "./ingest";
 import {
   decodeExec,
@@ -34,6 +46,7 @@ export interface EpicSummary {
   pipeline: Pipeline;
   goalProgress?: string;
   mission?: Mission;
+  swarmPilot?: SwarmPilotSummary;
   workflow?: string;
   runId?: string;
   threadId?: string;
@@ -103,6 +116,12 @@ export interface EpicDetail extends EpicSummary {
   sandboxId?: string;
   /** SHA published on trunk. */
   publishedSha?: string;
+  /** Redacted peer-to-peer Swarm Board messages, oldest first. */
+  swarmMessages?: SwarmBoardMessage[];
+  /** Latest worker roster snapshot for a Pilot SWARM. */
+  swarmWorkers?: SwarmWorker[];
+  /** Latest cold QA verdicts for a Pilot SWARM. */
+  swarmReviews?: Record<string, string>;
 }
 
 function stripFences(text: string): string {
@@ -140,6 +159,7 @@ export function summarize(message: MessageView, replies: number): EpicSummary {
     workflow: l.workflow,
     goalProgress: l.goal,
     mission: readMission(l),
+    swarmPilot: readSwarmPilot(l),
     runId: l.run,
     threadId: l.thread,
     step: l.step,
@@ -252,7 +272,12 @@ export function timelineEntry(message: MessageView): TimelineEntry | null {
     step: str(data.step) ?? str(data.phase),
     stage: obs?.stage,
     outcome,
-    ok: data.workflow === "run-mission" && outcome ? missionSucceeded(outcome) : outcomeOk(outcome),
+    ok:
+      data.workflow === "run-mission" && outcome
+        ? missionSucceeded(outcome)
+        : data.workflow === SWARM_PILOT_WORKFLOW && outcome
+          ? swarmPilotSucceeded(outcome)
+          : outcomeOk(outcome),
     summary: str(data.summary) ?? str(data.message),
     reason: str(data.reason),
     pr: links.pr,
@@ -310,26 +335,37 @@ export async function getEpicDetail(team: Board, id: string): Promise<EpicDetail
   const allMessages = [view.message, ...liveReplies].filter((m) => !m.deleted);
   const entries = allMessages
     .map(timelineEntry)
-    .filter((e): e is TimelineEntry => e !== null)
+    .filter((e): e is TimelineEntry => e !== null && e.type !== SWARM_BOARD_MESSAGE_TYPE)
     .sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
 
-  // Extract latest authoritative steps[] snapshot & startedAt/sandboxId from newest event carrying them.
+  // Extract latest authoritative steps[] snapshot, Swarm Board messages & worker roster.
   const summary = summarize(view.message, liveReplies.length);
   let steps: StepRecord[] | undefined;
   let stepsPruned: number | undefined;
   let startedAt: string | undefined;
   let sandboxId: string | undefined;
+  let swarmWorkers: SwarmWorker[] | undefined;
+  let swarmReviews: Record<string, string> | undefined;
+  const swarmBySeq = new Map<number, SwarmBoardMessage>();
   for (let i = allMessages.length - 1; i >= 0; i--) {
     const block = parseFence(allMessages[i]!.text, EVENT_FENCE);
     const data = block && block.data && typeof block.data === "object" ? (block.data as Record<string, unknown>) : null;
     if (!data) continue;
+    if (block?.type === SWARM_BOARD_MESSAGE_TYPE) {
+      const msg = parseSwarmMessage(data, str(block.timestamp) ?? allMessages[i]!.createdAt);
+      if (msg && !swarmBySeq.has(msg.seq)) swarmBySeq.set(msg.seq, msg);
+      continue;
+    }
     if (!steps) {
       steps = parseStepRecords(data, summary.pipeline);
       if (steps && typeof data.stepsPruned === "number" && data.stepsPruned > 0) stepsPruned = data.stepsPruned;
     }
     if (!startedAt) startedAt = str(data.startedAt);
     if (!sandboxId) sandboxId = str(data.sandboxId);
+    if (!swarmWorkers) swarmWorkers = parseSwarmWorkers(data.workers);
+    if (!swarmReviews) swarmReviews = parseSwarmReviews(data.reviews);
   }
+  const swarmMessages = swarmBySeq.size > 0 ? [...swarmBySeq.values()].sort((a, b) => a.seq - b.seq) : undefined;
   let compare: string | undefined;
   let publishedSha: string | undefined;
   for (const entry of entries) {
@@ -345,6 +381,9 @@ export async function getEpicDetail(team: Board, id: string): Promise<EpicDetail
     ...(sandboxId ? { sandboxId } : {}),
     ...(compare ? { compare } : {}),
     ...(publishedSha ? { publishedSha } : {}),
+    ...(swarmMessages ? { swarmMessages } : {}),
+    ...(swarmWorkers ? { swarmWorkers } : {}),
+    ...(swarmReviews ? { swarmReviews } : {}),
     timeline: entries,
   };
 }
